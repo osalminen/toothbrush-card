@@ -424,6 +424,55 @@ ha-card {
     fill: var(--tb-done-color, #bbf7d0) !important;
 }
 
+/* Zone guide: each zone fills with the done colour by its --tb-zone-level
+   (0-100%); the live zone is highlighted, red while pressure is high; in the
+   recap a red outline marks zones brushed too hard. The group is scaled by
+   0.1, so the stroke width is in tenths of a pixel. */
+.zone-guide .zone {
+    fill: color-mix(in srgb, var(--tb-done-color, #bbf7d0) var(--tb-zone-level, 0%), var(--tb-tooth-color, var(--divider-color, #f3f4f6)));
+    transition: fill 0.3s ease;
+}
+.zone-guide.zone-live .zone {
+    fill: var(--tb-active-color, #93c5fd);
+    animation: brush-zone 0.8s ease-in-out infinite alternate;
+}
+.zone-guide.zone-live.zone-pressure .zone {
+    fill: var(--error-color, #ef4444);
+}
+.zone-guide.zone-mark .zone {
+    stroke: var(--error-color, #ef4444);
+    stroke-width: 20;
+}
+/* The 16-zone guide: the same rules per band. Each band is a path clipped to
+   the teeth of its group; the live pulse needs the bands not to overlap. */
+.zone-band {
+    fill: color-mix(in srgb, var(--tb-done-color, #bbf7d0) var(--tb-zone-level, 0%), var(--tb-tooth-color, var(--divider-color, #f3f4f6)));
+    transition: fill 0.3s ease;
+}
+.zone-band.zone-live {
+    fill: var(--tb-active-color, #93c5fd);
+    animation: brush-zone 0.8s ease-in-out infinite alternate;
+}
+.zone-band.zone-live.zone-pressure {
+    fill: var(--error-color, #ef4444);
+}
+.zone-band.zone-mark {
+    stroke: var(--error-color, #ef4444);
+    stroke-width: 20;
+}
+/* No color-mix(): plain tooth fill, the live and pressure rules still apply. */
+@supports not (fill: color-mix(in srgb, red, blue)) {
+    .zone-guide .zone,
+    .zone-band {
+        fill: var(--tb-tooth-color, var(--divider-color, #f3f4f6));
+    }
+}
+.zone-coverage {
+    font-size: calc(10px * var(--tb-scale, 1));
+    color: var(--secondary-text-color);
+    margin-top: 2px;
+}
+
 /* Center info overlay */
 .center-info {
     position: absolute;

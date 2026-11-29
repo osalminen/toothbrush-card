@@ -364,6 +364,40 @@ describe('the badge verdict switch', () => {
     });
 });
 
+describe('the zone guide controls', () => {
+    const withZone = () => {
+        const hass = ORALB();
+        hass.entities['sensor.io_zone'] = {
+            entity_id: 'sensor.io_zone', device_id: 'dev1',
+            platform: 'oralb_live', translation_key: 'brushing_zone',
+        };
+        return hass;
+    };
+
+    test('switching the guide off writes the key, on removes it', async () => {
+        const { el, last } = await editor();
+        el._valueChanged('zone_guide', false);
+        assert.equal(last().zone_guide, false);
+        el._valueChanged('zone_guide', '');
+        assert.equal(last().zone_guide, undefined);
+    });
+
+    test('automatic layout removes the key, 16 and 6 write numbers', async () => {
+        const { el, last } = await editor({ zone_layout: 6 });
+        el._zoneLayoutChanged('16');
+        assert.equal(last().zone_layout, 16);
+        el._zoneLayoutChanged('6');
+        assert.equal(last().zone_layout, 6);
+        el._zoneLayoutChanged('auto');
+        assert.equal(last().zone_layout, undefined);
+    });
+
+    test('are offered only for a device with a zone sensor', async () => {
+        assert.equal((await editor({}, withZone())).el._hasZoneSource(), true);
+        assert.equal((await editor()).el._hasZoneSource(), false);
+    });
+});
+
 describe('the other defaults that write no key', () => {
     test('scale', async () => {
         const { el, last } = await editor({ scale: 1.4 });

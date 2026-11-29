@@ -3,6 +3,8 @@ import { classMap } from 'lit-html/directives/class-map.js';
 import { ToothSVG } from './toothbrush-svg.js';
 import { MODE_ICONS, CONN_ICONS, smileyTier, SMILEY_TIERS } from './icons.js';
 import { t } from './translations.js';
+import { ZONES_6, ZONES_16, parseZoneData, toLayout, zoneLevels, totalCoveragePct,
+    activeZone, zoneBase, highPressureZones, isZoneGuideOn } from './zone-state.js';
 import { formatDateTime } from './locale.js';
 import { nextSessionState, initialSessionState, isVerdictFace,
          BRUSHING_DURATION, MIN_RECAP_SECONDS } from './session-state.js';
@@ -341,7 +343,7 @@ export function findDeviceEntities(hass, deviceId) {
         mode_select: null, esp_bridge_alive: null,
         ble_connected: null, score: null, pacer_30s: null,
         smiley: null, last_session: null, last_session_duration: null,
-        ring_color: null
+        ring_color: null, brushing_zone: null
     };
 
     const allEntities = hass.entities;
@@ -488,6 +490,10 @@ export function findDeviceEntities(hass, deviceId) {
             // charging station publishes the colour of its own ring under a
             // key of its own, and that one belongs to a different device.
             entityKeys.ring_color = entity.entity_id;
+        } else if (entity.translation_key === 'brushing_zone') {
+            // Which part of the mouth the handle reports being brushed, for
+            // the optional zone guide. Any integration may provide it.
+            entityKeys.brushing_zone = entity.entity_id;
         }
 
         // Sonicare translation_keys
@@ -1310,6 +1316,58 @@ export class ToothbrushCard extends LitElement {
         return sectorClassMaps;
     }
 
+    // The zone guide for this render, or null for the normal drawing. It only
+    // exists while a session is live or its recap is on screen, and only when
+    // isZoneGuideOn() says so. The recap reads the zone numbers off the
+    // last_session record: the live sensor's maps are zeroed after a session.
+    _getZoneGuide(hass, entityIds, live, recap, pressureHigh) {
+        if (!live && !recap) return null;
+        const sensor = entityIds.brushing_zone ? hass.states[entityIds.brushing_zone] : null;
+        let data;
+        if (live) {
+            if (!isZoneGuideOn(this.config, sensor)) return null;
+            data = parseZoneData(sensor.attributes);
+        } else {
+            // The sensor may be unavailable once the brush has disconnected, so
+            // the recap only needs it to exist, not to be readable.
+            if (!entityIds.brushing_zone || this.config.zone_guide === false
+                || this.config.tooth_style === 'none') return null;
+            // And the record must be the session the recap is about: while the
+            // handle still holds the one before, its zones are not these.
+            const last = entityIds.last_session ? hass.states[entityIds.last_session] : null;
+            if (!last || this._completedSource !== 'device') return null;
+            const endedAt = Date.parse(last.state)
+                + Number(last.attributes?.duration_seconds) * 1000;
+            if (!(Math.abs(this._completedAt - endedAt)
+                <= this.constructor.RECORD_CLOCK_SLACK_MS)) return null;
+            data = parseZoneData(last.attributes, { requireSchema: false });
+        }
+        if (!data) return null;
+        data = toLayout(data, this.config.zone_layout);
+        // 'auto' keeps the sensor's layout; 6 merges 16-zone data to the 6 zones.
+        const liveZone = live ? activeZone(sensor.state, data.layout) : null;
+        // In 16 zones a sensor that names a whole zone lights all its bands.
+        const liveBase = live && data.layout === 16 ? zoneBase(sensor.state) : null;
+        const isLive = (key) => key === liveZone
+            || (liveZone === null && liveBase !== null && zoneBase(key) === liveBase);
+        const marked = recap ? highPressureZones(data) : new Set();
+        const levels = zoneLevels(data);
+        const classes = {};
+        const styles = {};
+        // 16 zones: one entry per band; the drawing marks them as bands, not groups.
+        const guideKeys = data.layout === 16 ? ZONES_16 : ZONES_6;
+        for (const key of guideKeys) {
+            classes[key] = {
+                [data.layout === 16 ? 'zone-band' : 'zone-guide']: true,
+                'zone-live': isLive(key),
+                'zone-pressure': isLive(key) && pressureHigh,
+                'zone-mark': marked.has(key),
+            };
+            styles[key] = `--tb-zone-level: ${Math.round(levels[key] * 100)}%`;
+        }
+        return { layout: data.layout, classes, styles, coverage: totalCoveragePct(data) };
+    }
+
     _getSectorLabel(sector, activeIndex, sectorOrder) {
         if (sector === 'success') return t(this._hass, 'complete');
         if (activeIndex >= 0 && activeIndex < sectorOrder.length) {
@@ -1973,6 +2031,7 @@ export class ToothbrushCard extends LitElement {
                 : resolved.doneCount;
         const sectorClassData = this._getSectorData(sector, correctedIndex, sectorOrder, doneCount);
         const sectorLabel = this._getSectorLabel(sector, correctedIndex, sectorOrder);
+        const zoneGuide = this._getZoneGuide(hass, entityIds, active, showRecap, pressure === 'high');
         const isSuccess = sector === 'success';
         const batteryColor = batteryUnavailable ? 'muted' : this._getBatteryChipColor(batteryLevel);
         const batteryIsCharging = status === 'charging' || status === 'charge';
@@ -2476,13 +2535,17 @@ export class ToothbrushCard extends LitElement {
                 <div class="visual-area">
                     ${showTeeth ? html`
                     <div class="tooth-wrap">
-                        ${ToothSVG(sectorClassData, numSectors)}
+                        ${zoneGuide
+                            ? ToothSVG(zoneGuide.classes, zoneGuide.layout, zoneGuide.styles)
+                            : ToothSVG(sectorClassData, numSectors)}
                         <div class="center-info">
                             <span class="session-label">${t(hass, 'session')}</span>
                             <div class="timer-display ${active ? 'active' : ''}"
                                  @click="${() => this._showMoreInfo(entityIds.duration)}">
                                 ${this._formatTime(displayDuration)}
                             </div>
+                            ${zoneGuide && zoneGuide.coverage !== null ? html`
+                            <div class="zone-coverage">${t(hass, 'zone_coverage').replace('{n}', zoneGuide.coverage)}</div>` : ''}
                         </div>
                     </div>` : html`
                     <div class="center-info standalone" @click="${() => this._showMoreInfo(entityIds.duration)}">

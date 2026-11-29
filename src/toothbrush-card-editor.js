@@ -81,6 +81,18 @@ export class ToothbrushCardEditor extends LitElement {
         return !!(ids.smiley || ids.score || ids.last_session);
     }
 
+    /** Whether this device reports which zone is being brushed. */
+    _hasZoneSource() {
+        if (!this.hass || !this._config?.device_id) return false;
+        return !!this._deviceIds().brushing_zone;
+    }
+
+    // Automatic is the default and writes no key; 6 and 16 are numbers.
+    _zoneLayoutChanged(value) {
+        const n = Number(value);
+        this._valueChanged('zone_layout', n === 6 || n === 16 ? n : '');
+    }
+
     /** Whether this device keeps a record of its own sessions. */
     _hasSessionRecord() {
         if (!this.hass || !this._config?.device_id) return false;
@@ -639,6 +651,31 @@ export class ToothbrushCardEditor extends LitElement {
                 </div>
 
                 ${this._config.tooth_style !== 'none' ? this._colorRow() : ''}
+
+                ${this._hasZoneSource() && this._config.tooth_style !== 'none' ? html`
+                    <div class="field row">
+                        <ha-switch
+                            .checked=${this._config.zone_guide !== false}
+                            @change=${(ev) => this._valueChanged('zone_guide', ev.target.checked ? '' : false)}
+                        ></ha-switch>
+                        <span>${t(this.hass, 'config_zone_guide')}</span>
+                    </div>
+                    ${this._config.zone_guide !== false ? html`
+                        <div class="field">
+                            <ha-selector
+                                .hass=${this.hass}
+                                .selector=${{ select: { mode: 'dropdown', options: [
+                                    { value: 'auto', label: t(this.hass, 'zone_layout_auto') },
+                                    { value: '6', label: t(this.hass, 'zone_layout_6') },
+                                    { value: '16', label: t(this.hass, 'zone_layout_16') },
+                                ] } }}
+                                .label=${t(this.hass, 'config_zone_layout')}
+                                .value=${[6, 16].includes(Number(this._config.zone_layout)) ? String(Number(this._config.zone_layout)) : 'auto'}
+                                @value-changed=${(ev) => this._zoneLayoutChanged(ev.detail.value)}
+                            ></ha-selector>
+                        </div>
+                    ` : ''}
+                ` : ''}
 
                 ${this._config.device_id && this._config.tooth_style !== 'none' ? html`
                     <div class="group-label">${t(this.hass, 'group_sectors')}</div>

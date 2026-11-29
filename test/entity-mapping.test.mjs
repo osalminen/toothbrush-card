@@ -321,6 +321,23 @@ describe('entities on sub-devices', () => {
     });
 });
 
+describe('the brushing zone sensor', () => {
+    test('is mapped when the device has one', () => {
+        const ids = findDeviceEntities(hassWith([
+            ['sensor.io_state', { platform: 'oralb_live', translation_key: 'toothbrush_state' }],
+            ['sensor.io_zone', { platform: 'oralb_live', translation_key: 'brushing_zone' }],
+        ]), 'dev1');
+        assert.equal(ids.brushing_zone, 'sensor.io_zone');
+    });
+
+    test('stays null without one', () => {
+        const ids = findDeviceEntities(hassWith([
+            ['sensor.io_state', { platform: 'oralb_live', translation_key: 'toothbrush_state' }],
+        ]), 'dev1');
+        assert.equal(ids.brushing_zone, null);
+    });
+});
+
 describe('the integration name', () => {
     test('is taken from the first entity that carries a platform', () => {
         const ids = findDeviceEntities(hassWith([
