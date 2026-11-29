@@ -427,6 +427,36 @@ describe('the zone guide controls', () => {
         assert.equal(last().zone_complete_pct, undefined);
     });
 
+    // The sectors group is the only place with the 4/6 sector count dropdown.
+    const hasSectors = (el) => bound(el.render()).some(
+        (v) => v && v.select && Array.isArray(v.select.options)
+            && v.select.options.map((o) => o.value).join() === '4,6');
+
+    test('the sectors group is hidden with a zone sensor and the guide on', async () => {
+        assert.equal(hasSectors((await editor({}, withZone())).el), false);
+    });
+
+    test('the sectors group shows with the guide off or without a zone sensor', async () => {
+        assert.equal(hasSectors((await editor({ zone_guide: false }, withZone())).el), true);
+        assert.equal(hasSectors((await editor()).el), true);
+    });
+
+    test('switching the guide off brings the sectors group back', async () => {
+        const { el } = await editor({}, withZone());
+        assert.equal(hasSectors(el), false);
+        el._valueChanged('zone_guide', false);
+        assert.equal(hasSectors(el), true);
+    });
+
+    test('hiding the sectors group leaves the saved sector keys alone', async () => {
+        const cfg = { num_sectors: 6, sector_order: ['a', 'b', 'c', 'd', 'e', 'f'] };
+        const { el, emitted } = await editor(cfg, withZone());
+        el.render();
+        assert.equal(emitted.length, 0);
+        assert.equal(el._config.num_sectors, 6);
+        assert.deepEqual(el._config.sector_order, cfg.sector_order);
+    });
+
     test('are offered only for a device with a zone sensor', async () => {
         assert.equal((await editor({}, withZone())).el._hasZoneSource(), true);
         assert.equal((await editor()).el._hasZoneSource(), false);

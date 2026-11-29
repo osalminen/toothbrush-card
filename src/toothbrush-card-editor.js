@@ -699,7 +699,9 @@ export class ToothbrushCardEditor extends LitElement {
                     ` : ''}
                 ` : ''}
 
-                ${this._config.device_id && this._config.tooth_style !== 'none' ? html`
+                ${/* Zone guide and sector options are either/or; saved sector keys stay as the fallback. */''}
+                ${this._config.device_id && this._config.tooth_style !== 'none'
+                    && !(this._hasZoneSource() && this._config.zone_guide !== false) ? html`
                     <div class="group-label">${t(this.hass, 'group_sectors')}</div>
                     <div class="field">
                         <ha-selector
