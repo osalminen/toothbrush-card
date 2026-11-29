@@ -157,6 +157,47 @@ export function totalCoveragePct(data) {
     return null;
 }
 
+/**
+ * The zone keys of the layout, in canonical order, whose coverage is below
+ * `fraction` of the target. Coverage is the coverage value, else seconds over
+ * target (max 100). Zones with neither are skipped. [] for unusable data.
+ * Prefers per-zone coverage where totalCoveragePct prefers targets; both
+ * agree on integration data.
+ */
+export function missedZones(data, fraction = 0.5) {
+    if (!data || (data.layout !== 6 && data.layout !== 16)) return [];
+    const f = Number.isFinite(fraction) ? fraction : 0.5;
+    const cov = data.coverage || {};
+    const seconds = data.seconds || {};
+    const targets = data.targets || {};
+    const keys = data.layout === 16 ? ZONES_16 : ZONES_6;
+    return keys.filter((key) => {
+        let pct = null;
+        if (Number.isFinite(cov[key])) pct = cov[key];
+        else if (targets[key] > 0) pct = Math.min(100, ((seconds[key] || 0) / targets[key]) * 100);
+        return pct !== null && pct < f * 100;
+    });
+}
+
+/** Whether the total coverage reaches `thresholdPct` (clamped 1-100, default 90). */
+export function isZoneComplete(data, thresholdPct = 90) {
+    const total = totalCoveragePct(data);
+    if (!Number.isFinite(total)) return false;
+    const n = thresholdPct === null || thresholdPct === '' ? NaN : Number(thresholdPct);
+    const t = Number.isFinite(n) ? Math.min(100, Math.max(1, n)) : 90;
+    return total >= t;
+}
+
+/**
+ * { base, surface } for a live sensor state: base is a 6-zone key, surface
+ * 'outer' | 'chewing' | 'inner' or null (6-zone keys). Null for anything else.
+ */
+export function zoneLabelParts(state) {
+    const base = zoneBase(state);
+    if (!base) return null;
+    return { base, surface: zoneSurface(state) };
+}
+
 /** The zone key to highlight for the sensor state in this layout, or null. */
 export function activeZone(state, layout) {
     if (typeof state !== 'string') return null;

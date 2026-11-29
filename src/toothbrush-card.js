@@ -4,7 +4,7 @@ import { ToothSVG } from './toothbrush-svg.js';
 import { MODE_ICONS, CONN_ICONS, smileyTier, SMILEY_TIERS } from './icons.js';
 import { t } from './translations.js';
 import { ZONES_6, ZONES_16, parseZoneData, toLayout, zoneLevels, totalCoveragePct,
-    activeZone, zoneBase, highPressureZones, isZoneGuideOn } from './zone-state.js';
+    missedZones, isZoneComplete, zoneLabelParts, activeZone, zoneBase, highPressureZones, isZoneGuideOn } from './zone-state.js';
 import { formatDateTime } from './locale.js';
 import { nextSessionState, initialSessionState, isVerdictFace,
          BRUSHING_DURATION, MIN_RECAP_SECONDS } from './session-state.js';
@@ -1344,6 +1344,8 @@ export class ToothbrushCard extends LitElement {
         }
         if (!data) return null;
         data = toLayout(data, this.config.zone_layout);
+        // Recap without usable coverage: leave the normal recap alone.
+        if (!live && !Number.isFinite(totalCoveragePct(data))) return null;
         // 'auto' keeps the sensor's layout; 6 merges 16-zone data to the 6 zones.
         const liveZone = live ? activeZone(sensor.state, data.layout) : null;
         // In 16 zones a sensor that names a whole zone lights all its bands.
@@ -1365,7 +1367,27 @@ export class ToothbrushCard extends LitElement {
             };
             styles[key] = `--tb-zone-level: ${Math.round(levels[key] * 100)}%`;
         }
-        return { layout: data.layout, classes, styles, coverage: totalCoveragePct(data) };
+        const complete = isZoneComplete(data, this.config.zone_complete_pct ?? 90);
+        const missed = missedZones(data);
+        // The zone name comes from the zone sensor itself: the separate
+        // `sector` entity does not follow the zone guide's zones.
+        const label = live ? this._zoneName(sensor.state, data.layout)
+            : (complete ? t(this._hass, 'complete') : '');
+        return {
+            layout: data.layout, classes, styles, coverage: totalCoveragePct(data),
+            data, label, complete, missed,
+            missedNames: missed.map((key) => this._zoneName(key, data.layout)).filter(Boolean),
+        };
+    }
+
+    // Localized name of a zone key: 6 zones by base, 16 with the surface.
+    _zoneName(key, layout) {
+        const parts = zoneLabelParts(key);
+        if (!parts) return '';
+        const zone = t(this._hass, 'zone_' + parts.base);
+        if (layout !== 16 || !parts.surface) return zone;
+        return t(this._hass, 'zone_with_surface').replace('{zone}', zone)
+            .replace('{surface}', t(this._hass, 'zone_surface_' + parts.surface));
     }
 
     _getSectorLabel(sector, activeIndex, sectorOrder) {
@@ -2032,7 +2054,14 @@ export class ToothbrushCard extends LitElement {
         const sectorClassData = this._getSectorData(sector, correctedIndex, sectorOrder, doneCount);
         const sectorLabel = this._getSectorLabel(sector, correctedIndex, sectorOrder);
         const zoneGuide = this._getZoneGuide(hass, entityIds, active, showRecap, pressure === 'high');
-        const isSuccess = sector === 'success';
+        // In zone mode the recap is judged on coverage, and the timer's
+        // 'success' sector says nothing about it.
+        const zoneRecap = !!zoneGuide && showRecap;
+        const zoneComplete = zoneRecap && zoneGuide.complete;
+        const isSuccess = zoneGuide ? false : sector === 'success';
+        const badgeAborted = zoneGuide ? zoneRecap && !zoneGuide.complete : showAborted;
+        const badgeShow = zoneGuide ? zoneRecap : (isSuccess || showAborted);
+        const statusLabel = zoneGuide ? zoneGuide.label : sectorLabel;
         const batteryColor = batteryUnavailable ? 'muted' : this._getBatteryChipColor(batteryLevel);
         const batteryIsCharging = status === 'charging' || status === 'charge';
         const batteryIconName = batteryUnavailable ? 'mdi:battery-unknown' : this._getBatteryIcon(batteryLevel, batteryIsCharging);
@@ -2042,7 +2071,7 @@ export class ToothbrushCard extends LitElement {
         const modeUnavailable = mode === 'unavailable' || mode === 'unknown' || mode === 'N/A';
         const modeIcon = modeUnavailable ? 'mdi:brush-variant' : this._getModeIcon(mode);
         const modeLabel = modeUnavailable ? '–' : this._getModeLabel(mode);
-        const progressPct = showCompleted
+        const progressPct = zoneGuide ? (zoneGuide.coverage ?? 0) : showCompleted
             ? 100
             : Math.min(100, Math.round(displayDuration / recapTarget * 100));
         // The bar is divided by the routine's own steps where they are
@@ -2216,7 +2245,7 @@ export class ToothbrushCard extends LitElement {
         const TONE_RANK = { green: 0, gold: 0, muted: 0, amber: 1, red: 2 };
         const verdictTone = recapFace?.color ?? recapScore?.color ?? null;
         const badgeTone = Math.max(
-            showAborted ? 1 : 0, TONE_RANK[verdictTone] ?? 0,
+            badgeAborted ? 1 : 0, TONE_RANK[verdictTone] ?? 0,
         );
         const badgeToneClass = ['', 'aborted', 'severe'][badgeTone];
 
@@ -2559,14 +2588,16 @@ export class ToothbrushCard extends LitElement {
                         <div>${bottomLeftEl}</div>
                         <div class="status-text-wrap" @click="${() => this._showMoreInfo(entityIds.base_entity)}">
                             <div class="status-main ${active ? 'active' : ''}">${displayStatus}</div>
-                            ${sectorLabel ? html`<div class="status-sub">${sectorLabel}</div>` : ''}
+                            ${statusLabel ? html`<div class="status-sub">${statusLabel}</div>` : ''}
                         </div>
                         <div>${bottomRightEl}</div>
                     </div>
 
-                    <div class="progress-wrap ${active || isSuccess || showAborted ? 'visible' : ''} ${config.progress_size === 'bold' ? 'bar-bold' : config.progress_size === 'xl' ? 'bar-xl' : ''}">
+                    <div class="progress-wrap ${active || badgeShow ? 'visible' : ''} ${config.progress_size === 'bold' ? 'bar-bold' : config.progress_size === 'xl' ? 'bar-xl' : ''}">
                         <div class="progress-track">
-                            ${(() => {
+                            ${zoneGuide ? html`<div class="progress-seg" style="flex-grow: 1">
+                                <div class="progress-fill" style="width: ${progressPct}%; background: linear-gradient(90deg, ${progressColorAt(0)}, ${progressColorAt(progressPct / 100)})"></div>
+                            </div>` : (() => {
                                 // Same time-based fill as before, sliced into one
                                 // sub-bar per step so the boundaries are visible -
                                 // and each sub-bar as wide as its step is long, so
@@ -2586,7 +2617,7 @@ export class ToothbrushCard extends LitElement {
                             })()}
                         </div>
                         <div class="progress-labels">
-                            <span>${sectorLabel || ''}</span>
+                            <span>${statusLabel || ''}</span>
                             <span>${recapTarget > 0 ? html`${this._formatTime(displayDuration)} / ${this._formatTime(recapTarget)}` : ''}</span>
                             <span>${progressPct}%</span>
                         </div>
@@ -2596,7 +2627,7 @@ export class ToothbrushCard extends LitElement {
                 </div>
 
                 <!-- Done badge -->
-                <div class="done-badge ${isSuccess || showAborted ? 'show' : ''} ${badgeToneClass}">
+                <div class="done-badge ${badgeShow ? 'show' : ''} ${badgeToneClass}">
                     ${showRecap ? html`
                     <button class="done-dismiss"
                             @click=${() => this._dismissHold()}>&times;</button>` : ''}
@@ -2620,7 +2651,16 @@ export class ToothbrushCard extends LitElement {
                             <span class="done-face-value ${recapScore.color}">${recapScore.value}</span>
                         </div>` : ''}
                         <div class="done-text">
-                            ${showAborted ? html`
+                            ${zoneRecap ? html`
+                            <p><span title="${completedSourceLabel}">${zoneComplete
+                                ? html`&#10003; ${t(hass, 'done_title')}`
+                                : t(hass, 'zone_coverage').replace('{n}', zoneGuide.coverage ?? 0)}</span>${completedAgo
+                                ? html` <span class="done-age" title="${completedAtLabel}">(${completedAgo})</span>` : ''}</p>
+                            <span>${zoneComplete
+                                ? t(hass, 'zone_coverage').replace('{n}', zoneGuide.coverage ?? 0)
+                                : zoneGuide.missedNames.length
+                                    ? t(hass, 'zone_missed').replace('{zones}', zoneGuide.missedNames.join(', '))
+                                    : t(hass, 'zone_all_touched')}</span>` : zoneGuide ? '' : showAborted ? html`
                             <p><span title="${completedSourceLabel}">${t(hass, 'aborted_title')}</span>${completedAgo
                                 ? html` <span class="done-age" title="${completedAtLabel}">(${completedAgo})</span>` : ''}</p>
                             <span>${t(hass, numSectors === 6 ? 'aborted_sextants' : 'aborted_quadrants')

@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import {
     ZONE_SCHEMA, ZONES_6, ZONES_16, ZONE_GROUPS, zoneBase, zoneSurface,
     parseZoneData, toLayout, zoneLevels, totalCoveragePct, activeZone,
-    highPressureZones, isZoneGuideOn,
+    highPressureZones, isZoneGuideOn, missedZones, isZoneComplete, zoneLabelParts,
 } from '../src/zone-state.js';
 
 const attrs16 = (over = {}) => ({
@@ -209,5 +209,88 @@ describe('isZoneGuideOn', () => {
         assert.equal(isZoneGuideOn({ tooth_style: 'none' }, st), false);
         assert.equal(isZoneGuideOn({}, undefined), false);
         assert.equal(isZoneGuideOn({}, { attributes: attrs16({ zone_schema: 2 }) }), false);
+    });
+});
+
+describe('missedZones', () => {
+    test('6 zones: coverage, fallback, boundary and order', () => {
+        const d = {
+            layout: 6,
+            seconds: { lower_left: 5, upper_left: 10 },
+            coverage: { upper_right: 49, lower_right: 50, lower_front: 0 },
+            targets: { lower_left: 20, upper_left: 20 },
+            highPressure: {},
+        };
+        // upper_right 49 missed; lower_right exactly 50 kept; upper_left 50 kept;
+        // lower_left 25 missed; upper_front no info skipped; lower_front 0 missed.
+        assert.deepEqual(missedZones(d), ['upper_right', 'lower_left', 'lower_front']);
+    });
+    test('16 zones: canonical order and custom fraction', () => {
+        const d = {
+            layout: 16,
+            seconds: { upper_right_inner: 1 },
+            coverage: { lower_front_inner: 10, upper_right_outer: 20 },
+            targets: { upper_right_inner: 10 },
+            highPressure: {},
+        };
+        assert.deepEqual(missedZones(d), ['upper_right_outer', 'upper_right_inner', 'lower_front_inner']);
+        assert.deepEqual(missedZones(d, 0.15), ['upper_right_inner', 'lower_front_inner']);
+    });
+    test('empty or invalid', () => {
+        assert.deepEqual(missedZones(null), []);
+        assert.deepEqual(missedZones(undefined), []);
+        assert.deepEqual(missedZones({}), []);
+        assert.deepEqual(missedZones({ layout: 6, seconds: {}, coverage: {}, targets: {} }), []);
+    });
+});
+
+describe('isZoneComplete', () => {
+    test('a string threshold from YAML is coerced', () => {
+        const c = { layout: 6, seconds: {}, targets: {}, coverage: { upper_right: 80 } };
+        assert.equal(isZoneComplete(c, '80'), true);
+        assert.equal(isZoneComplete(c, '81'), false);
+        assert.equal(isZoneComplete({ ...c, coverage: { upper_right: 90 } }, 'abc'), true);
+        assert.equal(isZoneComplete(c, null), false);
+        assert.equal(isZoneComplete(c, ''), false);
+        assert.equal(isZoneComplete({ ...c, coverage: { upper_right: 90 } }, null), true);
+    });
+    const cov = (v) => ({ layout: 6, seconds: {}, targets: {}, coverage: { upper_right: v } });
+    test('default threshold boundary', () => {
+        assert.equal(isZoneComplete(cov(90)), true);
+        assert.equal(isZoneComplete(cov(89)), false);
+        // totalCoveragePct rounds to whole percent, so 89.9 counts as 90.
+        assert.equal(isZoneComplete(cov(89.9)), true);
+    });
+    test('custom and clamped threshold', () => {
+        assert.equal(isZoneComplete(cov(60), 60), true);
+        assert.equal(isZoneComplete(cov(59), 60), false);
+        assert.equal(isZoneComplete(cov(1), 0), true);
+        assert.equal(isZoneComplete(cov(99), 500), false);
+        assert.equal(isZoneComplete(cov(90), NaN), true);
+        assert.equal(isZoneComplete(cov(89), 'x'), false);
+    });
+    test('invalid data', () => {
+        assert.equal(isZoneComplete(null), false);
+        assert.equal(isZoneComplete({ layout: 6, seconds: {}, coverage: {}, targets: {} }), false);
+    });
+});
+
+describe('zoneLabelParts', () => {
+    test('6-zone keys', () => {
+        assert.deepEqual(zoneLabelParts('upper_left'), { base: 'upper_left', surface: null });
+        assert.deepEqual(zoneLabelParts('lower_front'), { base: 'lower_front', surface: null });
+    });
+    test('16-zone keys', () => {
+        assert.deepEqual(zoneLabelParts('lower_left_chewing'),
+            { base: 'lower_left', surface: 'chewing' });
+        assert.deepEqual(zoneLabelParts('upper_front_outer'),
+            { base: 'upper_front', surface: 'outer' });
+        assert.deepEqual(zoneLabelParts('lower_front_inner'),
+            { base: 'lower_front', surface: 'inner' });
+    });
+    test('not a zone', () => {
+        for (const v of ['out_of_mouth', 'unknown', 'unavailable', '', null, undefined, 5, 'upper_front_chewing', 'x']) {
+            assert.equal(zoneLabelParts(v), null);
+        }
     });
 });

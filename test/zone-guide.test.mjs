@@ -365,3 +365,132 @@ describe('the 16-zone guide', () => {
         assert.doesNotMatch(text, /tb-zclip|data-zone/);
     });
 });
+
+describe('the zone guide progress bar, badge and labels', () => {
+    const REC6 = (cov) => ({ zone_layout: 6, zone_coverage_pct: cov });
+    const REC16 = (cov) => ({ zone_layout: 16, zone_coverage_pct: cov });
+    const ZEROED6 = { attributes: { zone_coverage_pct: {}, zone_seconds: {} } };
+    const ZEROED16 = { attributes: { zone_layout: 16, zone_coverage_pct: {}, zone_seconds: {} } };
+    const finished = (lastSession, zeroed = ZEROED6) => [
+        { status: 'running', duration: '134', zone: {}, lastSession: { duration_seconds: 1 } },
+        { status: 'post_brushing_summary', duration: '134', zone: zeroed, lastSession },
+    ];
+    const segs = (text) => (text.match(/class="progress-seg"/g) || []).length;
+    const widths = (text) => [...text.matchAll(/class="progress-fill" style="width: (\d+)%/g)].map((m) => m[1]);
+
+    test('live: one continuous bar filled by coverage, coverage % on the right', async () => {
+        for (const [zone, expected] of [
+            [{ state: 'upper_left', attributes: { zone_coverage_pct: { upper_right: 60, upper_left: 80 } } }, '70'],
+            [{ state: 'upper_right_inner', attributes: { zone_layout: 16,
+                zone_coverage_pct: { upper_right_outer: 40, upper_right_inner: 60 } } }, '50'],
+        ]) {
+            const { text } = await run(live({ zone, duration: '10' }));
+            assert.equal(segs(text), 1);
+            assert.deepEqual(widths(text), [expected]);
+            assert.match(text, new RegExp(`<span>\\s*${expected}%\\s*</span>`));
+        }
+    });
+
+    test('recap: one bar at the coverage, complete at the default 90', async () => {
+        const { text } = await run(finished(REC6({ upper_right: 100, lower_left: 90 })));
+        assert.equal(segs(text), 1);
+        assert.deepEqual(widths(text), ['95']);
+        assert.match(text, /Brushing complete!/);
+        assert.match(text, /Coverage 95 %/);
+        assert.doesNotMatch(text, /Missed|quadrant|sextant/i);
+    });
+
+    test('recap: the threshold comes from zone_complete_pct', async () => {
+        const rec = REC6({ upper_right: 100, lower_left: 60 });
+        const strict = await run(finished(rec));
+        assert.doesNotMatch(strict.text, /Brushing complete!/);
+        const loose = await run(finished(rec), { zone_complete_pct: 80 });
+        assert.match(loose.text, /Brushing complete!/);
+        const stricter = await run(finished(REC6({ upper_right: 100, lower_left: 90 })),
+            { zone_complete_pct: 100 });
+        assert.doesNotMatch(stricter.text, /Brushing complete!/);
+    });
+
+    test('recap below the threshold names the missed zones (6 zones)', async () => {
+        const { text } = await run(finished(REC6({ upper_right: 100, lower_left: 30, upper_left: 20 })));
+        assert.equal(segs(text), 1);
+        assert.match(text, /Coverage 50 %/);
+        assert.match(text, /Missed: Upper left, Lower left/);
+        assert.doesNotMatch(text, /Brushing complete!|quadrant|sextant/i);
+    });
+
+    test('recap below the threshold names the missed zones (16 zones, composed)', async () => {
+        const { text } = await run16(finished(
+            REC16({ upper_right_outer: 100, lower_left_chewing: 20, upper_left_inner: 10 }), ZEROED16));
+        assert.match(text, /Coverage 43 %/);
+        assert.match(text, /Missed: Upper left inner, Lower left chewing/);
+    });
+
+    test('recap below the threshold with nothing under half says all touched', async () => {
+        const { text } = await run(finished(REC6({ upper_right: 100, lower_left: 60 })));
+        assert.match(text, /Coverage 80 %/);
+        assert.doesNotMatch(text, /Missed:/);
+        assert.match(text, /Every zone brushed/);
+    });
+
+    test('the timer success sector does not complete a live zone session', async () => {
+        const { text } = await run(live({ zone: { state: 'upper_left' } }));
+        assert.doesNotMatch(text, /Brushing complete!|sextant|quadrant/i);
+    });
+
+    test('the live label follows the zone sensor, not the sector entity', async () => {
+        const sectorHass = (zoneState, attributes = {}) => {
+            const h = oralbHass({ status: 'running', zone: { state: zoneState, attributes } });
+            h.entities['sensor.io_sector'] = {
+                entity_id: 'sensor.io_sector', device_id: 'dev1', platform: 'oralb_live',
+                translation_key: 'brushing_sector',
+            };
+            h.states['sensor.io_sector'] = { state: 'upper_left', attributes: {}, last_changed: null };
+            return h;
+        };
+        const Card = await loadCard();
+        const el = new Card();
+        el.requestUpdate = () => {};
+        el.setConfig({ type: 'custom:toothbrush-card', device_id: 'dev1', history_recap: false });
+        const sub = (h) => { el.hass = h; return markup(el.render()); };
+        assert.match(sub(sectorHass('lower_right')), /status-sub">\s*Lower right\s*</);
+        assert.match(sub(sectorHass('lower_left')), /status-sub">\s*Lower left\s*</);
+        assert.match(sub(sectorHass('lower_left_inner', { zone_layout: 16 })),
+            /status-sub">\s*Lower left inner\s*</);
+        const out = sub(sectorHass('out_of_mouth'));
+        assert.doesNotMatch(out, /status-sub/);
+    });
+
+    test('non-zone and zone_guide:false keep segments and quadrant texts', async () => {
+        const plain = await run([{ status: 'running', duration: '40' }]);
+        assert.ok(segs(plain.text) > 1);
+        const off = await run(live(), { zone_guide: false });
+        assert.ok(segs(off.text) > 1);
+        const aborted = await run(finished({}), { zone_guide: false });
+        assert.match(aborted.text, /quadrants|sextants/i);
+    });
+});
+
+describe('zone guide review fixes', () => {
+    const ZEROED6 = { attributes: { zone_coverage_pct: {}, zone_seconds: {} } };
+    const finished = (lastSession) => [
+        { status: 'running', duration: '134', zone: {}, lastSession: { duration_seconds: 1 } },
+        { status: 'post_brushing_summary', duration: '134', zone: ZEROED6, lastSession },
+    ];
+    test('a string zone_complete_pct from YAML is honoured', async () => {
+        const rec = { zone_layout: 6, zone_coverage_pct: { upper_right: 100, lower_left: 60 } };
+        const { text } = await run(finished(rec), { zone_complete_pct: '80' });
+        assert.match(text, /Brushing complete!/);
+    });
+    test('a recap with a layout but no usable coverage keeps the old badge', async () => {
+        const { text } = await run(finished({ zone_layout: 6, zone_coverage_pct: {} }));
+        assert.doesNotMatch(text, NO_GUIDE);
+        assert.doesNotMatch(text, /Every zone brushed|Coverage 0/);
+    });
+    test('16 zones with a whole-zone sensor state label just the base', async () => {
+        const { text } = await run(live({ zone: { state: 'upper_left', attributes: {
+            zone_layout: 16, zone_seconds: { upper_left_inner: 2 },
+            zone_target_seconds: { upper_left_inner: 10 } } } }));
+        assert.match(text, /status-sub">\s*Upper left\s*</);
+    });
+});

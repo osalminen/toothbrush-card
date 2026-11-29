@@ -93,6 +93,19 @@ export class ToothbrushCardEditor extends LitElement {
         this._valueChanged('zone_layout', n === 6 || n === 16 ? n : '');
     }
 
+    // 90 is the default and writes no key; anything else is clamped to 50..100.
+    _zoneCompletePctChanged(value) {
+        const n = Number(value);
+        const newConfig = { ...this._config };
+        if (value === '' || value === null || !Number.isFinite(n) || n === 90) {
+            delete newConfig.zone_complete_pct;
+        } else {
+            newConfig.zone_complete_pct = Math.round(Math.min(100, Math.max(50, n)));
+        }
+        this._config = newConfig;
+        this._fireConfig(newConfig);
+    }
+
     /** Whether this device keeps a record of its own sessions. */
     _hasSessionRecord() {
         if (!this.hass || !this._config?.device_id) return false;
@@ -672,6 +685,15 @@ export class ToothbrushCardEditor extends LitElement {
                                 .label=${t(this.hass, 'config_zone_layout')}
                                 .value=${[6, 16].includes(Number(this._config.zone_layout)) ? String(Number(this._config.zone_layout)) : 'auto'}
                                 @value-changed=${(ev) => this._zoneLayoutChanged(ev.detail.value)}
+                            ></ha-selector>
+                        </div>
+                        <div class="field">
+                            <ha-selector
+                                .hass=${this.hass}
+                                .selector=${{ number: { min: 50, max: 100, step: 5, mode: 'slider' } }}
+                                .label=${t(this.hass, 'config_zone_complete_pct')}
+                                .value=${Number(this._config.zone_complete_pct) || 90}
+                                @value-changed=${(ev) => this._zoneCompletePctChanged(ev.detail.value)}
                             ></ha-selector>
                         </div>
                     ` : ''}

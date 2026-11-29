@@ -392,6 +392,41 @@ describe('the zone guide controls', () => {
         assert.equal(last().zone_layout, undefined);
     });
 
+    // Every value bound into the rendered template, nested templates included.
+    const bound = (result) => {
+        const out = [];
+        const walk = (v) => {
+            if (Array.isArray(v)) v.forEach(walk);
+            else if (v && typeof v === 'object' && Array.isArray(v.values)) v.values.forEach(walk);
+            else out.push(v);
+        };
+        walk(result);
+        return out;
+    };
+    const hasPctField = (el) => bound(el.render()).some(
+        (v) => v && v.number && v.number.min === 50 && v.number.max === 100 && v.number.step === 5);
+
+    test('the completion field shows with a zone sensor and the guide on', async () => {
+        assert.equal(hasPctField((await editor({}, withZone())).el), true);
+    });
+
+    test('the completion field is hidden with the guide off or no zone sensor', async () => {
+        assert.equal(hasPctField((await editor({ zone_guide: false }, withZone())).el), false);
+        assert.equal(hasPctField((await editor()).el), false);
+    });
+
+    test('completion percentage: 90 removes the key, others are written, garbage removes it', async () => {
+        const { el, last } = await editor({ zone_complete_pct: 75 });
+        el._zoneCompletePctChanged(90);
+        assert.equal(last().zone_complete_pct, undefined);
+        el._zoneCompletePctChanged(75);
+        assert.equal(last().zone_complete_pct, 75);
+        el._zoneCompletePctChanged(20);
+        assert.equal(last().zone_complete_pct, 50, 'clamped');
+        el._zoneCompletePctChanged('abc');
+        assert.equal(last().zone_complete_pct, undefined);
+    });
+
     test('are offered only for a device with a zone sensor', async () => {
         assert.equal((await editor({}, withZone())).el._hasZoneSource(), true);
         assert.equal((await editor()).el._hasZoneSource(), false);
