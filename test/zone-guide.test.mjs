@@ -78,7 +78,7 @@ function oralbHass({ status = 'running', duration = '40', zone, pressure, lastSe
     if (lastSession) {
         entities['sensor.io_last_session'] = entity('sensor.io_last_session', 'last_session');
         states['sensor.io_last_session'] = {
-            state: lastSession.state ?? new Date(Date.now() - 194 * 1000).toISOString(),
+            state: lastSession.state ?? new Date(Date.now() - 150 * 1000).toISOString(),
             attributes: { duration_seconds: 134, source: 'direct_brush', ...lastSession },
             last_changed: null,
         };
@@ -190,7 +190,7 @@ describe('the zone guide in the recap', () => {
     // The live sensor is zeroed once the session is over.
     const ZEROED = { attributes: { zone_coverage_pct: {}, zone_seconds: {} } };
     const finished = (lastSession) => [
-        { status: 'running', duration: '134', zone: {}, lastSession: { duration_seconds: 1 } },
+        { status: 'running', duration: '134', zone: { attributes: { zone_coverage_pct: {}, zone_seconds: {} } }, lastSession: { duration_seconds: 1 } },
         { status: 'post_brushing_summary', duration: '134', zone: ZEROED, lastSession },
     ];
 
@@ -207,7 +207,7 @@ describe('the zone guide in the recap', () => {
 
     test('an unavailable sensor does not stop the recap', async () => {
         const { groups, text } = await run([
-            { status: 'running', duration: '134', zone: {}, lastSession: { duration_seconds: 1 } },
+            { status: 'running', duration: '134', zone: { attributes: { zone_coverage_pct: {}, zone_seconds: {} } }, lastSession: { duration_seconds: 1 } },
             {
                 status: 'post_brushing_summary', duration: '134',
                 zone: { state: 'unavailable', raw: true }, lastSession: RECORD,
@@ -226,12 +226,18 @@ describe('the zone guide in the recap', () => {
             },
         ]);
         assert.equal(el._completed, true);
-        assert.doesNotMatch(text, NO_GUIDE);
-        assert.deepEqual(noStyles(groups), []);
+        // The earlier record is not drawn; what the card watched stands in.
+        assert.doesNotMatch(text, /Coverage 80 %/);
+        assert.notEqual(level(groups["zone-ll"]), "60");
+        assert.match(text, /Coverage 70 %/);
     });
 
-    test('a record without zone data keeps today\'s recap', async () => {
-        const { el, text, groups } = await run(finished({}));
+    test('a record without zone data, and nothing watched, keeps the old recap', async () => {
+        const { el, text, groups } = await run([
+            { status: 'running', duration: '134', lastSession: { duration_seconds: 1 },
+                zone: { attributes: { zone_coverage_pct: {}, zone_seconds: {} } } },
+            { status: 'post_brushing_summary', duration: '134', zone: ZEROED, lastSession: {} },
+        ]);
         assert.equal(el._completed, true);
         assert.doesNotMatch(text, NO_GUIDE);
         assert.deepEqual(noStyles(groups), []);
@@ -342,7 +348,7 @@ describe('the 16-zone guide', () => {
         };
         const zeroed = { attributes: { zone_layout: 16, zone_coverage_pct: {}, zone_seconds: {} } };
         const { bands: b } = await run16([
-            { status: 'running', duration: '134', zone: {}, lastSession: { duration_seconds: 1 } },
+            { status: 'running', duration: '134', zone: { attributes: { zone_coverage_pct: {}, zone_seconds: {} } }, lastSession: { duration_seconds: 1 } },
             { status: 'post_brushing_summary', duration: '134', zone: zeroed, lastSession: record },
         ]);
         assert.equal(Object.keys(b).length, 16);
@@ -372,7 +378,7 @@ describe('the zone guide progress bar, badge and labels', () => {
     const ZEROED6 = { attributes: { zone_coverage_pct: {}, zone_seconds: {} } };
     const ZEROED16 = { attributes: { zone_layout: 16, zone_coverage_pct: {}, zone_seconds: {} } };
     const finished = (lastSession, zeroed = ZEROED6) => [
-        { status: 'running', duration: '134', zone: {}, lastSession: { duration_seconds: 1 } },
+        { status: 'running', duration: '134', zone: { attributes: { zone_coverage_pct: {}, zone_seconds: {} } }, lastSession: { duration_seconds: 1 } },
         { status: 'post_brushing_summary', duration: '134', zone: zeroed, lastSession },
     ];
     const segs = (text) => (text.match(/class="progress-seg"/g) || []).length;
@@ -474,7 +480,7 @@ describe('the zone guide progress bar, badge and labels', () => {
 describe('zone guide review fixes', () => {
     const ZEROED6 = { attributes: { zone_coverage_pct: {}, zone_seconds: {} } };
     const finished = (lastSession) => [
-        { status: 'running', duration: '134', zone: {}, lastSession: { duration_seconds: 1 } },
+        { status: 'running', duration: '134', zone: { attributes: { zone_coverage_pct: {}, zone_seconds: {} } }, lastSession: { duration_seconds: 1 } },
         { status: 'post_brushing_summary', duration: '134', zone: ZEROED6, lastSession },
     ];
     test('a string zone_complete_pct from YAML is honoured', async () => {
@@ -492,5 +498,182 @@ describe('zone guide review fixes', () => {
             zone_layout: 16, zone_seconds: { upper_left_inner: 2 },
             zone_target_seconds: { upper_left_inner: 10 } } } }));
         assert.match(text, /status-sub">\s*Upper left\s*</);
+    });
+});
+
+describe('the recap the card worked out itself (no record yet)', () => {
+    const ZEROED6 = { attributes: { zone_coverage_pct: {}, zone_seconds: {} } };
+    const watched = (config) => run([
+        { status: 'running', duration: '120', zone: { state: 'upper_left', attributes: {
+            zone_coverage_pct: { upper_right: 100, upper_left: 20 } } } },
+        { status: 'post_brushing_summary', duration: '120', zone: ZEROED6 },
+    ], config);
+    test('shows coverage and missed zones, never quadrant text', async () => {
+        const { el, text } = await watched();
+        assert.ok(!el._completedSource || el._completedSource === 'reading');
+        assert.match(text, /Coverage 60 %/);
+        assert.match(text, /Missed: Upper left/);
+        assert.match(text, /done-age/);
+        assert.doesNotMatch(text, /quadrant|sextant|stopped early/i);
+    });
+    test('zone_guide: false keeps the old badge', async () => {
+        const { text } = await watched({ zone_guide: false });
+        assert.match(text, /quadrants|sextants/i);
+    });
+});
+
+describe('the watched zones stand in only for the session they belong to', () => {
+    const ZEROED6 = { attributes: { zone_coverage_pct: {}, zone_seconds: {} } };
+    const LIVE = { state: 'upper_left', attributes: {
+        zone_coverage_pct: { upper_right: 100, upper_left: 20 } } };
+    async function play(steps, config = {}) {
+        const Card = await loadCard();
+        const el = new Card();
+        el.requestUpdate = () => {};
+        el.setConfig({ type: 'custom:toothbrush-card', device_id: 'dev1', history_recap: false, ...config });
+        const realNow = Date.now;
+        let offset = 0;
+        Date.now = () => realNow() + offset;
+        let result;
+        try {
+            for (const { advance = 0, ...reading } of steps) {
+                offset += advance * 1000;
+                el.hass = oralbHass(reading);
+                result = el.render();
+            }
+        } finally { Date.now = realNow; }
+        return { el, text: markup(result) };
+    }
+    const SESSION = [
+        { status: 'running', duration: '120', zone: LIVE },
+        { status: 'post_brushing_summary', duration: '120', zone: ZEROED6 },
+    ];
+
+    test('baseline: the watched session shows its coverage', async () => {
+        const { text } = await play(SESSION);
+        assert.match(text, /Coverage 60 %/);
+    });
+
+    test('values watched long before the recap are not used (reconnect)', async () => {
+        const { text } = await play([SESSION[0], { ...SESSION[1], advance: 600 }]);
+        assert.doesNotMatch(text, /Coverage|Missed:/);
+        assert.match(text, /quadrants|sextants/i);
+    });
+
+    test('a device change clears the watched zones', async () => {
+        const { el } = await play(SESSION);
+        assert.ok(el._zoneWatched);
+        el.setConfig({ type: 'custom:toothbrush-card', device_id: 'dev2' });
+        assert.equal(el._zoneWatched, null);
+    });
+
+    test('a sensor that goes unavailable at the end keeps the session coverage', async () => {
+        const { text } = await play([
+            SESSION[0],
+            { status: 'running', duration: '121', zone: { state: 'unavailable', raw: true } },
+            SESSION[1],
+        ]);
+        assert.match(text, /Coverage 60 %/);
+    });
+
+    test('a matching record without zone data keeps the watched badge', async () => {
+        const { el, text } = await play([
+            { ...SESSION[0], lastSession: { duration_seconds: 1 } },
+            { ...SESSION[1], lastSession: {} },
+        ]);
+        assert.equal(el._completedSource, 'device');
+        assert.match(text, /Coverage 60 %/);
+        assert.doesNotMatch(text, /quadrants|sextants/i);
+    });
+});
+
+describe('the watched zones through a fumble and a late tail sample', () => {
+    const ZEROED6 = { attributes: { zone_coverage_pct: {}, zone_seconds: {} } };
+    const A = { state: 'upper_left', attributes: {
+        zone_coverage_pct: { upper_right: 100, upper_left: 20 } } };
+    const FUMBLE = { state: 'lower_left', attributes: { zone_coverage_pct: { lower_left: 100 } } };
+    async function play(steps) {
+        const Card = await loadCard();
+        const el = new Card();
+        el.requestUpdate = () => {};
+        el.setConfig({ type: 'custom:toothbrush-card', device_id: 'dev1', history_recap: false });
+        const realNow = Date.now;
+        let offset = 0;
+        Date.now = () => realNow() + offset;
+        let result;
+        try {
+            for (const { advance = 0, ...reading } of steps) {
+                offset += advance * 1000;
+                el.hass = oralbHass(reading);
+                result = el.render();
+            }
+        } finally { Date.now = realNow; }
+        return { el, text: markup(result) };
+    }
+    const SESSION_A = [
+        { status: 'running', duration: '120', zone: A },
+        { status: 'post_brushing_summary', duration: '120', zone: ZEROED6 },
+    ];
+
+    test('a fumble restores the earlier recap with the earlier coverage', async () => {
+        const { el, text } = await play([
+            ...SESSION_A,
+            { status: 'running', duration: '3', zone: FUMBLE, advance: 10 },
+            { status: 'post_brushing_summary', duration: '5', zone: ZEROED6, advance: 5 },
+        ]);
+        assert.equal(el._completedFromStash, true);
+        assert.match(text, /Coverage 60 %/);
+        assert.doesNotMatch(text, /Coverage 100 %/);
+    });
+
+    test('a late duration tail sample keeps the coverage badge', async () => {
+        const { el, text } = await play([
+            ...SESSION_A,
+            { status: 'post_brushing_summary', duration: '122', zone: ZEROED6, advance: 2 },
+        ]);
+        assert.equal(el._completedSource, 'reading');
+        assert.match(text, /Coverage 60 %/);
+    });
+
+    test('a session the card never watched, long after, gets no zone badge', async () => {
+        const { text } = await play([
+            ...SESSION_A,
+            { status: 'post_brushing_summary', duration: '90', zone: ZEROED6, advance: 3600 },
+        ]);
+        assert.doesNotMatch(text, /Coverage|Missed:/);
+    });
+});
+
+describe('two fumbles in a row', () => {
+    const ZEROED6 = { attributes: { zone_coverage_pct: {}, zone_seconds: {} } };
+    test('the earlier recap keeps its own coverage through both', async () => {
+        const Card = await loadCard();
+        const el = new Card();
+        el.requestUpdate = () => {};
+        el.setConfig({ type: 'custom:toothbrush-card', device_id: 'dev1', history_recap: false });
+        const realNow = Date.now;
+        let offset = 0;
+        Date.now = () => realNow() + offset;
+        let text;
+        try {
+            const fumble = (cov) => ({ state: 'lower_left', attributes: { zone_coverage_pct: { lower_left: cov } } });
+            const steps = [
+                { status: 'running', duration: '120', zone: { state: 'upper_left', attributes: {
+                    zone_coverage_pct: { upper_right: 100, upper_left: 20 } } } },
+                { status: 'post_brushing_summary', duration: '120', zone: ZEROED6 },
+                { status: 'running', duration: '3', zone: fumble(100), advance: 10 },
+                { status: 'post_brushing_summary', duration: '5', zone: ZEROED6, advance: 5 },
+                { status: 'running', duration: '3', zone: fumble(100), advance: 5 },
+                { status: 'post_brushing_summary', duration: '5', zone: ZEROED6, advance: 5 },
+            ];
+            for (const { advance = 0, ...reading } of steps) {
+                offset += advance * 1000;
+                el.hass = oralbHass(reading);
+                text = markup(el.render());
+            }
+        } finally { Date.now = realNow; }
+        assert.equal(el._completedFromStash, true);
+        assert.match(text, /Coverage 60 %/);
+        assert.doesNotMatch(text, /Coverage 100 %/);
     });
 });

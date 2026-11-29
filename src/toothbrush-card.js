@@ -691,6 +691,8 @@ export class ToothbrushCard extends LitElement {
         this._completedDuration = 0;
         this._completedIsFull = false;
         this._holdDismissed = true;
+        this._zoneWatched = null;
+        this._zoneWatchedStash = null;
         // The zones belong to the session, not to the card, so they go with
         // it: on a handle that reports revisits the visited set is what holds
         // a zone finished, and kept it would mark the ring for a session no
@@ -1175,6 +1177,8 @@ export class ToothbrushCard extends LitElement {
             this._entityIds = null;
             this._historyRecapState = null;
             this._historyRecapRetryAt = 0;
+            this._zoneWatched = null;
+            this._zoneWatchedStash = null;
             this._applySessionState({
                 ...initialSessionState(),
                 holdDismissed: this._loadDismissed(config.device_id),
@@ -1327,6 +1331,13 @@ export class ToothbrushCard extends LitElement {
         if (live) {
             if (!isZoneGuideOn(this.config, sensor)) return null;
             data = parseZoneData(sensor.attributes);
+            // Kept for the recap of a session the card watched: the sensor's
+            // maps are zeroed by the time the recap shows. Only a usable
+            // reading replaces it, and it is dated, so a recap it does not
+            // belong to can tell.
+            if (data && Number.isFinite(totalCoveragePct(data))) {
+                this._zoneWatched = { data, at: Date.now() };
+            }
         } else {
             // The sensor may be unavailable once the brush has disconnected, so
             // the recap only needs it to exist, not to be readable.
@@ -1335,12 +1346,30 @@ export class ToothbrushCard extends LitElement {
             // And the record must be the session the recap is about: while the
             // handle still holds the one before, its zones are not these.
             const last = entityIds.last_session ? hass.states[entityIds.last_session] : null;
-            if (!last || this._completedSource !== 'device') return null;
-            const endedAt = Date.parse(last.state)
-                + Number(last.attributes?.duration_seconds) * 1000;
-            if (!(Math.abs(this._completedAt - endedAt)
-                <= this.constructor.RECORD_CLOCK_SLACK_MS)) return null;
-            data = parseZoneData(last.attributes, { requireSchema: false });
+            const slack = this.constructor.RECORD_CLOCK_SLACK_MS;
+            let recordMatches = false;
+            if (last && this._completedSource === 'device') {
+                const endedAt = Date.parse(last.state)
+                    + Number(last.attributes?.duration_seconds) * 1000;
+                if (Math.abs(this._completedAt - endedAt) <= slack) {
+                    recordMatches = true;
+                    data = parseZoneData(last.attributes, { requireSchema: false });
+                }
+            }
+            // The zones the card watched stand in for a record that has not
+            // arrived or has none: only for a session it watched itself
+            // (no record on the badge, or one matching it), and only when
+            // they were watched when this session ended.
+            // A recap put back after a button fumble is the earlier session's,
+            // so its zones are the ones set aside when the fumble began.
+            const watched = this._completedFromStash
+                ? this._zoneWatchedStash : this._zoneWatched;
+            if (!data && watched && this._completedSource !== 'history'
+                    && (this._completedSource !== 'device' || recordMatches)
+                    && Math.abs(watched.at - this._completedAt) <= slack) {
+                data = watched.data;
+            }
+            if (!data) return null;
         }
         if (!data) return null;
         data = toLayout(data, this.config.zone_layout);
@@ -1771,12 +1800,20 @@ export class ToothbrushCard extends LitElement {
                 ? hass.states[entityIds.score]?.state ?? null
                 : null,
         });
+        // Read before the latch result overwrites it.
+        const wasRestored = this._completedFromStash;
         this._applySessionState(latch.state);
         if (latch.sessionStarted) {
             // Both belong to the card rather than to the latch: the visited
             // sectors are the other state machine's, and forgetting a
             // dismissal touches localStorage.
             this._visitedSectors = null;
+            // Set aside, not dropped: a seconds-long fumble puts the earlier
+            // recap back, and that recap's zones with it.
+            // A recap already put back by an earlier fumble keeps its own
+            // stash: the fumble's zones are not worth keeping.
+            if (!wasRestored) this._zoneWatchedStash = this._zoneWatched;
+            this._zoneWatched = null;
             this._clearDismissed(config.device_id);
             // The session the handle had filed before this one began. Read
             // now because right now it is unambiguous: whatever record is on
