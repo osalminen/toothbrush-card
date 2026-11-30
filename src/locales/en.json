@@ -111,6 +111,7 @@
   "zone_layout_6": "6 zones",
   "zone_layout_16": "16 zones",
   "zone_coverage": "Coverage {n} %",
+  "zone_finished": "Brushing finished",
   "zone_surface_outer": "outer",
   "zone_surface_chewing": "chewing",
   "zone_surface_inner": "inner",

@@ -232,15 +232,126 @@ describe('the zone guide in the recap', () => {
         assert.match(text, /Coverage 70 %/);
     });
 
-    test('a record without zone data, and nothing watched, keeps the old recap', async () => {
-        const { el, text, groups } = await run([
-            { status: 'running', duration: '134', lastSession: { duration_seconds: 1 },
-                zone: { attributes: { zone_coverage_pct: {}, zone_seconds: {} } } },
-            { status: 'post_brushing_summary', duration: '134', zone: ZEROED, lastSession: {} },
-        ]);
+    const TIMER_TEXT = /sextant|quadrant|stopped early|complete!/i;
+    const SEGMENTS = /progress-seg/;
+    const RECORD_16 = {
+        zone_layout: 16,
+        zone_coverage_pct: { upper_right_outer: 100, lower_left_inner: 60 },
+        zone_high_pressure_seconds: {},
+    };
+    const noData = (lastSession, extra = {}) => [
+        { status: 'running', duration: '134', lastSession: { duration_seconds: 1 },
+            zone: { attributes: { zone_coverage_pct: {}, zone_seconds: {} } }, ...extra },
+        { status: 'post_brushing_summary', duration: '134', zone: ZEROED, lastSession, ...extra },
+    ];
+
+    test('a record without zone data, and nothing watched, says the brushing finished', async () => {
+        const { el, text, groups } = await run(noData({}));
         assert.equal(el._completed, true);
         assert.doesNotMatch(text, NO_GUIDE);
         assert.deepEqual(noStyles(groups), []);
+        assert.match(text, /Brushing finished/);
+        assert.doesNotMatch(text, TIMER_TEXT);
+    });
+
+    test('a short session without zone data is not called aborted or counted in sextants', async () => {
+        const state = new Date(Date.now() - 40 * 1000).toISOString();
+        const { el, text } = await run([
+            { status: 'running', duration: '30', lastSession: { duration_seconds: 1 },
+                zone: { attributes: { zone_coverage_pct: {}, zone_seconds: {} } } },
+            { status: 'post_brushing_summary', duration: '30', zone: ZEROED,
+                lastSession: { state, duration_seconds: 30 } },
+        ]);
+        assert.equal(el._completed, true);
+        assert.match(text, /Brushing finished/);
+        assert.doesNotMatch(text, TIMER_TEXT);
+        assert.doesNotMatch(text, /\d+ of \d+/);
+    });
+
+    test('a 16-zone record shows its coverage and no sextants', async () => {
+        const { text } = await run(finished(RECORD_16));
+        assert.match(text, /Coverage 80 %/);
+        assert.doesNotMatch(text, /sextant|quadrant/i);
+    });
+
+    test('a 16-zone recap ignores a timer of six sectors', async () => {
+        const { text } = await run(finished(RECORD_16), { num_sectors: 6 });
+        assert.match(text, /Coverage 80 %/);
+        assert.doesNotMatch(text, /sextant|quadrant/i);
+    });
+
+    test('after a reload the recap is built from the record', async () => {
+        // A fresh card whose first reading is already the finished session:
+        // nothing was watched, and the session is worked out from the reading.
+        const Card = await loadCard();
+        const el = new Card();
+        el.requestUpdate = () => {};
+        el.setConfig({
+            type: 'custom:toothbrush-card', device_id: 'dev1', history_recap: false,
+            device_recap: false,
+        });
+        el.hass = oralbHass({
+            status: 'post_brushing_summary', duration: '134', zone: ZEROED, lastSession: RECORD_16,
+        });
+        let text = markup(el.render());
+        assert.equal(el._completedSource, 'reading');
+        assert.deepEqual(el._zoneWatched ?? null, null);
+        assert.match(text, /Coverage 80 %/);
+        assert.doesNotMatch(text, /sextant|quadrant/i);
+        // The same for a recap rebuilt from history.
+        el._completedSource = 'history';
+        text = markup(el.render());
+        assert.match(text, /Coverage 80 %/);
+        assert.doesNotMatch(text, /sextant|quadrant/i);
+    });
+
+    test('after a reload a record without zones says the brushing finished', async () => {
+        const Card = await loadCard();
+        const el = new Card();
+        el.requestUpdate = () => {};
+        el.setConfig({
+            type: 'custom:toothbrush-card', device_id: 'dev1', history_recap: false,
+            device_recap: false,
+        });
+        el.hass = oralbHass({
+            status: 'post_brushing_summary', duration: '134', zone: ZEROED, lastSession: {},
+        });
+        const text = markup(el.render());
+        assert.match(text, /Brushing finished/);
+        assert.doesNotMatch(text, TIMER_TEXT);
+    });
+
+    test('zone mode with no zone data draws one plain fill, not timer steps', async () => {
+        const { text } = await run(noData({}));
+        assert.equal((text.match(/progress-seg/g) || []).length, 1);
+        assert.doesNotMatch(text, /\/ \d+:\d\d/);
+    });
+
+    test('a live session in zone mode without zone data keeps a plain bar and the elapsed time', async () => {
+        const { text } = await run([{ status: 'running', duration: '40', zone: { raw: true } }]);
+        assert.equal((text.match(/progress-seg/g) || []).length, 1);
+        assert.match(text, /progress-fill/);
+        assert.match(text, /<span>0:40<\/span>/);
+        assert.doesNotMatch(text, /\/ \d+:\d\d/);
+        assert.doesNotMatch(text, /status-sub/);
+    });
+
+    test('without the zone sensor the old recap text is unchanged', async () => {
+        const plain = [
+            { status: 'running', duration: '134' },
+            { status: 'post_brushing_summary', duration: '134' },
+        ];
+        const { text } = await run(plain);
+        assert.match(text, /All \d (sextants|quadrants) finished/);
+        assert.doesNotMatch(text, /Brushing finished/);
+    });
+
+    test('with zone_guide off the old recap text is unchanged', async () => {
+        for (const config of [{ zone_guide: false }, { tooth_style: 'none' }]) {
+            const { text } = await run(finished(RECORD_16), config);
+            assert.match(text, /All \d (sextants|quadrants) finished/, JSON.stringify(config));
+            assert.doesNotMatch(text, /Brushing finished/);
+        }
     });
 });
 
@@ -557,7 +668,8 @@ describe('the watched zones stand in only for the session they belong to', () =>
     test('values watched long before the recap are not used (reconnect)', async () => {
         const { text } = await play([SESSION[0], { ...SESSION[1], advance: 600 }]);
         assert.doesNotMatch(text, /Coverage|Missed:/);
-        assert.match(text, /quadrants|sextants/i);
+        assert.match(text, /Brushing finished/);
+        assert.doesNotMatch(text, /quadrant|sextant/i);
     });
 
     test('a device change clears the watched zones', async () => {

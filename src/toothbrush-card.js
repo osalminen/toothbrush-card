@@ -1324,6 +1324,13 @@ export class ToothbrushCard extends LitElement {
     // exists while a session is live or its recap is on screen, and only when
     // isZoneGuideOn() says so. The recap reads the zone numbers off the
     // last_session record: the live sensor's maps are zeroed after a session.
+    // Zone mode is on in the configuration and the entities, whatever the
+    // zone data of the moment: the timer's sextant texts do not belong in it.
+    _zoneMode(entityIds) {
+        return !!entityIds.brushing_zone && this.config.zone_guide !== false
+            && this.config.tooth_style !== 'none';
+    }
+
     _getZoneGuide(hass, entityIds, live, recap, pressureHigh) {
         if (!live && !recap) return null;
         const sensor = entityIds.brushing_zone ? hass.states[entityIds.brushing_zone] : null;
@@ -1341,19 +1348,22 @@ export class ToothbrushCard extends LitElement {
         } else {
             // The sensor may be unavailable once the brush has disconnected, so
             // the recap only needs it to exist, not to be readable.
-            if (!entityIds.brushing_zone || this.config.zone_guide === false
-                || this.config.tooth_style === 'none') return null;
+            if (!this._zoneMode(entityIds)) return null;
             // And the record must be the session the recap is about: while the
             // handle still holds the one before, its zones are not these.
             const last = entityIds.last_session ? hass.states[entityIds.last_session] : null;
             const slack = this.constructor.RECORD_CLOCK_SLACK_MS;
             let recordMatches = false;
-            if (last && this._completedSource === 'device') {
+            // For 'reading', _completedAt can be well after the session, so
+            // this deliberately strict check may reject the right record; the
+            // recap then says "Brushing finished", which is safe. Not widened.
+            if (last && ['device', 'reading', 'history'].includes(this._completedSource)) {
                 const endedAt = Date.parse(last.state)
                     + Number(last.attributes?.duration_seconds) * 1000;
                 if (Math.abs(this._completedAt - endedAt) <= slack) {
-                    recordMatches = true;
-                    data = parseZoneData(last.attributes, { requireSchema: false });
+                    if (this._completedSource === 'device') recordMatches = true;
+                    const fromRecord = parseZoneData(last.attributes, { requireSchema: false });
+                    if (fromRecord) data = fromRecord;
                 }
             }
             // The zones the card watched stand in for a record that has not
@@ -2093,12 +2103,14 @@ export class ToothbrushCard extends LitElement {
         const zoneGuide = this._getZoneGuide(hass, entityIds, active, showRecap, pressure === 'high');
         // In zone mode the recap is judged on coverage, and the timer's
         // 'success' sector says nothing about it.
+        const zoneNoData = !zoneGuide && this._zoneMode(entityIds);
         const zoneRecap = !!zoneGuide && showRecap;
         const zoneComplete = zoneRecap && zoneGuide.complete;
         const isSuccess = zoneGuide ? false : sector === 'success';
-        const badgeAborted = zoneGuide ? zoneRecap && !zoneGuide.complete : showAborted;
+        const badgeAborted = zoneGuide ? zoneRecap && !zoneGuide.complete
+            : zoneNoData ? false : showAborted;
         const badgeShow = zoneGuide ? zoneRecap : (isSuccess || showAborted);
-        const statusLabel = zoneGuide ? zoneGuide.label : sectorLabel;
+        const statusLabel = zoneGuide ? zoneGuide.label : zoneNoData ? '' : sectorLabel;
         const batteryColor = batteryUnavailable ? 'muted' : this._getBatteryChipColor(batteryLevel);
         const batteryIsCharging = status === 'charging' || status === 'charge';
         const batteryIconName = batteryUnavailable ? 'mdi:battery-unknown' : this._getBatteryIcon(batteryLevel, batteryIsCharging);
@@ -2632,7 +2644,7 @@ export class ToothbrushCard extends LitElement {
 
                     <div class="progress-wrap ${active || badgeShow ? 'visible' : ''} ${config.progress_size === 'bold' ? 'bar-bold' : config.progress_size === 'xl' ? 'bar-xl' : ''}">
                         <div class="progress-track">
-                            ${zoneGuide ? html`<div class="progress-seg" style="flex-grow: 1">
+                            ${zoneGuide || zoneNoData ? html`<div class="progress-seg" style="flex-grow: 1">
                                 <div class="progress-fill" style="width: ${progressPct}%; background: linear-gradient(90deg, ${progressColorAt(0)}, ${progressColorAt(progressPct / 100)})"></div>
                             </div>` : (() => {
                                 // Same time-based fill as before, sliced into one
@@ -2655,8 +2667,8 @@ export class ToothbrushCard extends LitElement {
                         </div>
                         <div class="progress-labels">
                             <span>${statusLabel || ''}</span>
-                            <span>${recapTarget > 0 ? html`${this._formatTime(displayDuration)} / ${this._formatTime(recapTarget)}` : ''}</span>
-                            <span>${progressPct}%</span>
+                            <span>${zoneNoData ? this._formatTime(displayDuration) : recapTarget > 0 ? html`${this._formatTime(displayDuration)} / ${this._formatTime(recapTarget)}` : ''}</span>
+                            <span>${zoneNoData ? '' : html`${progressPct}%`}</span>
                         </div>
                     </div>
 
@@ -2697,7 +2709,9 @@ export class ToothbrushCard extends LitElement {
                                 ? t(hass, 'zone_coverage').replace('{n}', zoneGuide.coverage ?? 0)
                                 : zoneGuide.missedNames.length
                                     ? t(hass, 'zone_missed').replace('{zones}', zoneGuide.missedNames.join(', '))
-                                    : t(hass, 'zone_all_touched')}</span>` : zoneGuide ? '' : showAborted ? html`
+                                    : t(hass, 'zone_all_touched')}</span>` : zoneGuide ? '' : zoneNoData ? html`
+                            <p><span title="${completedSourceLabel}">&#10003; ${t(hass, 'zone_finished')}</span>${completedAgo
+                                ? html` <span class="done-age" title="${completedAtLabel}">(${completedAgo})</span>` : ''}</p>` : showAborted ? html`
                             <p><span title="${completedSourceLabel}">${t(hass, 'aborted_title')}</span>${completedAgo
                                 ? html` <span class="done-age" title="${completedAtLabel}">(${completedAgo})</span>` : ''}</p>
                             <span>${t(hass, numSectors === 6 ? 'aborted_sextants' : 'aborted_quadrants')
