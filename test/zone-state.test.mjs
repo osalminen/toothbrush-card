@@ -5,7 +5,7 @@ import test, { describe } from 'node:test';
 import assert from 'node:assert/strict';
 import {
     ZONE_SCHEMA, ZONES_6, ZONES_16, ZONE_GROUPS, zoneBase, zoneSurface,
-    parseZoneData, toLayout, zoneLevels, totalCoveragePct, activeZone,
+    parseZoneData, toLayout, zoneLevels, totalCoveragePct, activeZone, activeZones,
     highPressureZones, isZoneGuideOn, missedZones, isZoneComplete, zoneLabelParts,
 } from '../src/zone-state.js';
 
@@ -249,25 +249,26 @@ describe('isZoneComplete', () => {
         const c = { layout: 6, seconds: {}, targets: {}, coverage: { upper_right: 80 } };
         assert.equal(isZoneComplete(c, '80'), true);
         assert.equal(isZoneComplete(c, '81'), false);
-        assert.equal(isZoneComplete({ ...c, coverage: { upper_right: 90 } }, 'abc'), true);
+        assert.equal(isZoneComplete({ ...c, coverage: { upper_right: 100 } }, 'abc'), true);
         assert.equal(isZoneComplete(c, null), false);
         assert.equal(isZoneComplete(c, ''), false);
-        assert.equal(isZoneComplete({ ...c, coverage: { upper_right: 90 } }, null), true);
+        assert.equal(isZoneComplete({ ...c, coverage: { upper_right: 100 } }, null), true);
     });
     const cov = (v) => ({ layout: 6, seconds: {}, targets: {}, coverage: { upper_right: v } });
     test('default threshold boundary', () => {
-        assert.equal(isZoneComplete(cov(90)), true);
-        assert.equal(isZoneComplete(cov(89)), false);
-        // totalCoveragePct rounds to whole percent, so 89.9 counts as 90.
-        assert.equal(isZoneComplete(cov(89.9)), true);
+        assert.equal(isZoneComplete(cov(100)), true);
+        assert.equal(isZoneComplete(cov(99)), false);
+        assert.equal(isZoneComplete(cov(90)), false);
+        // totalCoveragePct rounds to whole percent, so 99.6 counts as 100.
+        assert.equal(isZoneComplete(cov(99.6)), true);
     });
     test('custom and clamped threshold', () => {
         assert.equal(isZoneComplete(cov(60), 60), true);
         assert.equal(isZoneComplete(cov(59), 60), false);
         assert.equal(isZoneComplete(cov(1), 0), true);
         assert.equal(isZoneComplete(cov(99), 500), false);
-        assert.equal(isZoneComplete(cov(90), NaN), true);
-        assert.equal(isZoneComplete(cov(89), 'x'), false);
+        assert.equal(isZoneComplete(cov(100), NaN), true);
+        assert.equal(isZoneComplete(cov(99), 'x'), false);
     });
     test('invalid data', () => {
         assert.equal(isZoneComplete(null), false);
@@ -289,8 +290,88 @@ describe('zoneLabelParts', () => {
             { base: 'lower_front', surface: 'inner' });
     });
     test('not a zone', () => {
-        for (const v of ['out_of_mouth', 'unknown', 'unavailable', '', null, undefined, 5, 'upper_front_chewing', 'x']) {
+        for (const v of ['unknown', 'unavailable', '', null, undefined, 5, 'upper_front_chewing', 'x']) {
             assert.equal(zoneLabelParts(v), null);
         }
+    });
+});
+
+describe('both-jaw states', () => {
+    test('16 layout lights upper and lower', () => {
+        assert.deepEqual(activeZones('right_outer_both', 16),
+            ['upper_right_outer', 'lower_right_outer']);
+        assert.deepEqual(activeZones('left_outer_both', 16),
+            ['upper_left_outer', 'lower_left_outer']);
+        assert.deepEqual(activeZones('front_outer_both', 16),
+            ['upper_front_outer', 'lower_front_outer']);
+        assert.deepEqual(activeZones('right_both', 16), []);
+    });
+    test('6 layout lights upper and lower', () => {
+        assert.deepEqual(activeZones('right_both', 6), ['upper_right', 'lower_right']);
+        assert.deepEqual(activeZones('left_both', 6), ['upper_left', 'lower_left']);
+        assert.deepEqual(activeZones('front_both', 6), ['upper_front', 'lower_front']);
+    });
+    test('16 state shown as 6 (toLayout)', () => {
+        assert.deepEqual(activeZones('right_outer_both', 6), ['upper_right', 'lower_right']);
+        assert.deepEqual(activeZones('front_outer_both', 6), ['upper_front', 'lower_front']);
+    });
+    test('single zones and non-zones', () => {
+        assert.deepEqual(activeZones('upper_left_inner', 16), ['upper_left_inner']);
+        assert.deepEqual(activeZones('upper_left_inner', 6), ['upper_left']);
+        for (const s of ['out_of_mouth', 'unknown', null, undefined, 3]) {
+            assert.deepEqual(activeZones(s, 6), []);
+            assert.deepEqual(activeZones(s, 16), []);
+        }
+        assert.equal(activeZone('right_outer_both', 16), null);
+        assert.equal(activeZone('right_both', 6), null);
+    });
+    test('label parts', () => {
+        assert.deepEqual(zoneLabelParts('right_outer_both'),
+            { base: 'right', surface: 'outer', bothJaws: true });
+        assert.deepEqual(zoneLabelParts('front_outer_both'),
+            { base: 'front', surface: 'outer', bothJaws: true });
+        assert.deepEqual(zoneLabelParts('left_both'),
+            { base: 'left', surface: null, bothJaws: true });
+        assert.deepEqual(zoneLabelParts('out_of_mouth'), { outOfMouth: true });
+    });
+});
+
+describe('integration coverage_pct', () => {
+    test('parsed, floored and clamped; flag kept', () => {
+        const d = parseZoneData(attrs16({ coverage_pct: 83.7, zone_all_covered: true }));
+        assert.equal(d.coveragePct, 83);
+        assert.equal(d.allCovered, true);
+        assert.equal(parseZoneData(attrs16({ coverage_pct: 140 })).coveragePct, 100);
+        const none = parseZoneData(attrs16());
+        assert.equal(none.coveragePct, null);
+        assert.equal(none.allCovered, null);
+        assert.equal(parseZoneData(attrs16({ coverage_pct: 'x' })).coveragePct, null);
+        assert.equal(parseZoneData(attrs16({ coverage_pct: null })).coveragePct, null);
+        assert.equal(parseZoneData(attrs16({ coverage_pct: 0 })).coveragePct, 0);
+    });
+    test('preferred at the source layout, fallback when missing', () => {
+        const d = parseZoneData(attrs16({ coverage_pct: 12 }));
+        assert.equal(totalCoveragePct(d), 12);
+        assert.equal(totalCoveragePct(toLayout(d, 16)), 12);
+        assert.equal(totalCoveragePct(toLayout(d, 'auto')), 12);
+        assert.equal(totalCoveragePct(parseZoneData(attrs16())), 80);
+    });
+    test('ignored after 16 -> 6', () => {
+        const d = parseZoneData(attrs16({ coverage_pct: 12, zone_all_covered: true }));
+        const six = toLayout(d, 6);
+        assert.equal(six.coveragePct, null);
+        assert.equal(six.allCovered, null);
+        assert.equal(totalCoveragePct(six), 80);
+    });
+    test('seconds above target count as done', () => {
+        const d = parseZoneData({
+            zone_schema: 1, zone_layout: 16,
+            zone_seconds: { upper_right_outer: 7.5 },
+            zone_target_seconds: { upper_right_outer: 7.0 },
+            zone_coverage_pct: {}, zone_high_pressure_seconds: {},
+        });
+        assert.equal(zoneLevels(d).upper_right_outer, 1);
+        assert.equal(totalCoveragePct(d), 100);
+        assert.equal(isZoneComplete(d), true);
     });
 });

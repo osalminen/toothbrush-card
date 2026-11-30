@@ -692,7 +692,7 @@ export class ToothbrushCardEditor extends LitElement {
                                 .hass=${this.hass}
                                 .selector=${{ number: { min: 50, max: 100, step: 5, mode: 'slider' } }}
                                 .label=${t(this.hass, 'config_zone_complete_pct')}
-                                .value=${Number(this._config.zone_complete_pct) || 90}
+                                .value=${Number(this._config.zone_complete_pct) || 100}
                                 @value-changed=${(ev) => this._zoneCompletePctChanged(ev.detail.value)}
                             ></ha-selector>
                         </div>

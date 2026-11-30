@@ -4,7 +4,7 @@ import { ToothSVG } from './toothbrush-svg.js';
 import { MODE_ICONS, CONN_ICONS, smileyTier, SMILEY_TIERS } from './icons.js';
 import { t } from './translations.js';
 import { ZONES_6, ZONES_16, parseZoneData, toLayout, zoneLevels, totalCoveragePct,
-    missedZones, isZoneComplete, zoneLabelParts, activeZone, zoneBase, highPressureZones, isZoneGuideOn } from './zone-state.js';
+    missedZones, isZoneComplete, zoneLabelParts, activeZones, zoneBase, highPressureZones, isZoneGuideOn } from './zone-state.js';
 import { formatDateTime } from './locale.js';
 import { nextSessionState, initialSessionState, isVerdictFace,
          BRUSHING_DURATION, MIN_RECAP_SECONDS } from './session-state.js';
@@ -1386,11 +1386,12 @@ export class ToothbrushCard extends LitElement {
         // Recap without usable coverage: leave the normal recap alone.
         if (!live && !Number.isFinite(totalCoveragePct(data))) return null;
         // 'auto' keeps the sensor's layout; 6 merges 16-zone data to the 6 zones.
-        const liveZone = live ? activeZone(sensor.state, data.layout) : null;
+        // A both-jaw state lights an upper and a lower zone; out_of_mouth none.
+        const liveZones = live ? activeZones(sensor.state, data.layout) : [];
         // In 16 zones a sensor that names a whole zone lights all its bands.
         const liveBase = live && data.layout === 16 ? zoneBase(sensor.state) : null;
-        const isLive = (key) => key === liveZone
-            || (liveZone === null && liveBase !== null && zoneBase(key) === liveBase);
+        const isLive = (key) => liveZones.includes(key)
+            || (liveZones.length === 0 && liveBase !== null && zoneBase(key) === liveBase);
         const marked = recap ? highPressureZones(data) : new Set();
         const levels = zoneLevels(data);
         const classes = {};
@@ -1406,7 +1407,7 @@ export class ToothbrushCard extends LitElement {
             };
             styles[key] = `--tb-zone-level: ${Math.round(levels[key] * 100)}%`;
         }
-        const complete = isZoneComplete(data, this.config.zone_complete_pct ?? 90);
+        const complete = isZoneComplete(data, this.config.zone_complete_pct ?? 100);
         const missed = missedZones(data);
         // The zone name comes from the zone sensor itself: the separate
         // `sector` entity does not follow the zone guide's zones.
@@ -1423,6 +1424,15 @@ export class ToothbrushCard extends LitElement {
     _zoneName(key, layout) {
         const parts = zoneLabelParts(key);
         if (!parts) return '';
+        if (parts.outOfMouth) return t(this._hass, 'zone_out_of_mouth');
+        if (parts.bothJaws) {
+            const side = t(this._hass, 'zone_side_' + parts.base);
+            if (layout !== 16 || !parts.surface) {
+                return t(this._hass, 'zone_both_jaws').replace('{zone}', side);
+            }
+            return t(this._hass, 'zone_both_jaws_surface').replace('{zone}', side)
+                .replace('{surface}', t(this._hass, 'zone_surface_' + parts.surface));
+        }
         const zone = t(this._hass, 'zone_' + parts.base);
         if (layout !== 16 || !parts.surface) return zone;
         return t(this._hass, 'zone_with_surface').replace('{zone}', zone)

@@ -32,6 +32,24 @@ export const ZONE_GROUPS = {
     upper_front: 'uf', lower_front: 'lf',
 };
 
+/** Both-jaw states: key -> { side, surface }, per layout (surface null in 6). */
+const BOTH_16 = {
+    right_outer_both: { side: 'right', surface: 'outer' },
+    left_outer_both: { side: 'left', surface: 'outer' },
+    front_outer_both: { side: 'front', surface: 'outer' },
+};
+const BOTH_6 = {
+    right_both: { side: 'right', surface: null },
+    left_both: { side: 'left', surface: null },
+    front_both: { side: 'front', surface: null },
+};
+const bothInfo = (state) => {
+    if (typeof state !== 'string') return null;
+    if (Object.hasOwn(BOTH_16, state)) return BOTH_16[state];
+    if (Object.hasOwn(BOTH_6, state)) return BOTH_6[state];
+    return null;
+};
+
 const SET_6 = new Set(ZONES_6);
 const SET_16 = new Set(ZONES_16);
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -76,8 +94,13 @@ export function parseZoneData(attrs, { requireSchema = true } = {}) {
     const layout = Number(attrs.zone_layout);
     if (layout !== 6 && layout !== 16) return null;
     const keys = layout === 6 ? ZONES_6 : ZONES_16;
+    const raw = attrs.coverage_pct;
+    const pct = typeof raw === 'number' || (typeof raw === 'string' && raw.trim() !== '')
+        ? Number(raw) : NaN;
     return {
         layout,
+        coveragePct: Number.isFinite(pct) ? clampPct(Math.floor(pct)) : null,
+        allCovered: typeof attrs.zone_all_covered === 'boolean' ? attrs.zone_all_covered : null,
         seconds: cleanMap(attrs.zone_seconds, keys),
         coverage: cleanMap(attrs.zone_coverage_pct, keys),
         targets: cleanMap(attrs.zone_target_seconds, keys),
@@ -94,6 +117,8 @@ export function toLayout(data, wanted) {
     if (Number(wanted) !== 6 || data.layout !== 16) {
         return {
             layout: data.layout,
+            coveragePct: data.coveragePct ?? null,
+            allCovered: data.allCovered ?? null,
             seconds: { ...data.seconds },
             coverage: { ...data.coverage },
             targets: { ...data.targets },
@@ -101,7 +126,9 @@ export function toLayout(data, wanted) {
         };
     }
 
-    const out = { layout: 6, seconds: {}, coverage: {}, targets: {}, highPressure: {} };
+    // The integration's total and all-covered flag describe the 16 zones, so
+    // they are dropped when the card shows 6.
+    const out = { layout: 6, coveragePct: null, allCovered: null, seconds: {}, coverage: {}, targets: {}, highPressure: {} };
     for (const base of ZONES_6) {
         const surfaces = ZONES_16.filter((k) => zoneBase(k) === base);
         const pick = (map) => surfaces.filter((k) => k in map);
@@ -141,9 +168,14 @@ export function zoneLevels(data) {
     return levels;
 }
 
-/** Total coverage 0-100 from the targets, else from the coverage values, else null. */
+/**
+ * Total coverage 0-100: the integration's coverage_pct when present, else from
+ * the targets, else from the coverage values, else null. toLayout drops
+ * coveragePct when it converts 16 -> 6, so the card's own calc applies there.
+ */
 export function totalCoveragePct(data) {
     if (!data) return null;
+    if (Number.isFinite(data.coveragePct)) return clampPct(data.coveragePct);
     const seconds = data.seconds || {};
     const targets = data.targets || {};
     const withTarget = Object.keys(targets).filter((k) => targets[k] > 0);
@@ -179,26 +211,52 @@ export function missedZones(data, fraction = 0.5) {
     });
 }
 
-/** Whether the total coverage reaches `thresholdPct` (clamped 1-100, default 90). */
-export function isZoneComplete(data, thresholdPct = 90) {
+/** Whether the total coverage reaches `thresholdPct` (clamped 1-100, default 100). */
+export function isZoneComplete(data, thresholdPct = 100) {
     const total = totalCoveragePct(data);
     if (!Number.isFinite(total)) return false;
     const n = thresholdPct === null || thresholdPct === '' ? NaN : Number(thresholdPct);
-    const t = Number.isFinite(n) ? Math.min(100, Math.max(1, n)) : 90;
+    const t = Number.isFinite(n) ? Math.min(100, Math.max(1, n)) : 100;
     return total >= t;
 }
 
 /**
- * { base, surface } for a live sensor state: base is a 6-zone key, surface
- * 'outer' | 'chewing' | 'inner' or null (6-zone keys). Null for anything else.
+ * Label parts for a live sensor state, or null for anything else:
+ * - single zone: { base, surface } (base a 6-zone key, surface 'outer' |
+ *   'chewing' | 'inner', or null for 6-zone keys);
+ * - both jaws: { base: 'right' | 'left' | 'front', surface: 'outer' | null,
+ *   bothJaws: true } (surface null for the 6-layout states);
+ * - out_of_mouth: { outOfMouth: true }.
  */
 export function zoneLabelParts(state) {
+    if (state === 'out_of_mouth') return { outOfMouth: true };
+    const both = bothInfo(state);
+    if (both) return { base: both.side, surface: both.surface, bothJaws: true };
     const base = zoneBase(state);
     if (!base) return null;
     return { base, surface: zoneSurface(state) };
 }
 
-/** The zone key to highlight for the sensor state in this layout, or null. */
+/**
+ * Every zone key to highlight for the state in the displayed layout (6 or 16),
+ * as an array: [] for out_of_mouth, unknown states or other layouts. A
+ * both-jaw state gives its upper and lower zone. In layout 16 only the 16
+ * both-jaw states count; in layout 6 both layouts' both-jaw states count.
+ */
+export function activeZones(state, layout) {
+    const both = bothInfo(state);
+    if (both) {
+        if (layout === 6) return [`upper_${both.side}`, `lower_${both.side}`];
+        if (layout === 16 && Object.hasOwn(BOTH_16, state)) {
+            return [`upper_${both.side}_outer`, `lower_${both.side}_outer`];
+        }
+        return [];
+    }
+    const one = activeZone(state, layout);
+    return one ? [one] : [];
+}
+
+/** The single zone key to highlight for the state in this layout, or null (null for both-jaw states; use activeZones). */
 export function activeZone(state, layout) {
     if (typeof state !== 'string') return null;
     if (layout === 6) return zoneBase(state);

@@ -508,13 +508,16 @@ describe('the zone guide progress bar, badge and labels', () => {
         }
     });
 
-    test('recap: one bar at the coverage, complete at the default 90', async () => {
-        const { text } = await run(finished(REC6({ upper_right: 100, lower_left: 90 })));
+    test('recap: one bar at the coverage, complete at the default 100', async () => {
+        const { text } = await run(finished(REC6({ upper_right: 100, lower_left: 100 })));
         assert.equal(segs(text), 1);
-        assert.deepEqual(widths(text), ['95']);
+        assert.deepEqual(widths(text), ['100']);
         assert.match(text, /Brushing complete!/);
-        assert.match(text, /Coverage 95 %/);
+        assert.match(text, /Coverage 100 %/);
         assert.doesNotMatch(text, /Missed|quadrant|sextant/i);
+        const near = await run(finished(REC6({ upper_right: 100, lower_left: 90 })));
+        assert.doesNotMatch(near.text, /Brushing complete!/);
+        assert.match(near.text, /Coverage 95 %/);
     });
 
     test('recap: the threshold comes from zone_complete_pct', async () => {
@@ -575,7 +578,7 @@ describe('the zone guide progress bar, badge and labels', () => {
         assert.match(sub(sectorHass('lower_left_inner', { zone_layout: 16 })),
             /status-sub">\s*Lower left inner\s*</);
         const out = sub(sectorHass('out_of_mouth'));
-        assert.doesNotMatch(out, /status-sub/);
+        assert.match(out, /status-sub">\s*Out of mouth\s*</);
     });
 
     test('non-zone and zone_guide:false keep segments and quadrant texts', async () => {
@@ -787,5 +790,79 @@ describe('two fumbles in a row', () => {
         assert.equal(el._completedFromStash, true);
         assert.match(text, /Coverage 60 %/);
         assert.doesNotMatch(text, /Coverage 100 %/);
+    });
+});
+
+describe('both-jaw states, out of mouth and the integration total', () => {
+    const live16 = (state, extra = {}) => live({ zone: { state, attributes: {
+        zone_layout: 16, zone_coverage_pct: {}, zone_seconds: {}, ...extra } } });
+    const liveKeys = (b) => Object.keys(b).filter((k) => b[k].classes.includes('zone-live')).sort();
+    const sub = (text) => /status-sub">\s*([^<]*?)\s*</.exec(text)?.[1];
+    const widths = (text) => [...text.matchAll(/class="progress-fill" style="width: (\d+)%/g)].map((m) => m[1]);
+
+    test('16 zones: right_outer_both lights both outer bands and says so', async () => {
+        const { bands: b, text } = await run16(live16('right_outer_both'));
+        assert.deepEqual(liveKeys(b), ['lower_right_outer', 'upper_right_outer']);
+        assert.equal(sub(text), 'Right outer, both jaws');
+    });
+
+    test('16 zones: front_outer_both lights both front outer bands', async () => {
+        const { bands: b } = await run16(live16('front_outer_both'));
+        assert.deepEqual(liveKeys(b), ['lower_front_outer', 'upper_front_outer']);
+    });
+
+    test('6 zones: right_both lights upper and lower right', async () => {
+        const { groups, text } = await run(live({ zone: { state: 'right_both' } }));
+        const lit = Object.keys(groups).filter((k) => groups[k].classes.includes('zone-live'));
+        assert.deepEqual(lit.sort(), ['zone-lr', 'zone-ur']);
+        assert.equal(sub(text), 'Right, both jaws');
+    });
+
+    test('16 forced to 6: front_outer_both lights the two front groups', async () => {
+        const { groups, bands: b, text } = await run16(live16('front_outer_both'), { zone_layout: 6 });
+        assert.deepEqual(b, {});
+        const lit = Object.keys(groups).filter((k) => groups[k].classes.includes('zone-live'));
+        assert.deepEqual(lit.sort(), ['zone-lf', 'zone-uf']);
+        assert.equal(sub(text), 'Front, both jaws');
+    });
+
+    test('out_of_mouth shows its label and lights nothing', async () => {
+        for (const [state, attrs] of [['out_of_mouth', {}], ['out_of_mouth', { zone_layout: 16, zone_seconds: {} }]]) {
+            const r = await run16(live({ zone: { state, attributes: attrs } }));
+            assert.equal(sub(r.text), 'Out of mouth');
+            const lit = [...Object.values(r.bands), ...Object.values(r.groups)]
+                .filter((g) => g.classes.includes('zone-live'));
+            assert.equal(lit.length, 0);
+        }
+    });
+
+    test('the coverage shown is the integration coverage_pct when present', async () => {
+        const cov = { zone_coverage_pct: { upper_right: 100, upper_left: 40 } };
+        const withPct = await run(live({ zone: { state: 'upper_left', attributes: { ...cov, coverage_pct: 77 } }, duration: '10' }));
+        assert.deepEqual(widths(withPct.text), ['77']);
+        const without = await run(live({ zone: { state: 'upper_left', attributes: cov }, duration: '10' }));
+        assert.deepEqual(widths(without.text), ['70']);
+    });
+
+    test('coverage_pct is ignored when 16 zones are shown as 6', async () => {
+        const attrs = { zone_layout: 16, coverage_pct: 12, zone_coverage_pct: { upper_right_outer: 100 } };
+        const six = await run16(live({ zone: { state: 'upper_right_outer', attributes: attrs }, duration: '10' }), { zone_layout: 6 });
+        assert.doesNotMatch(six.text, /progress-fill" style="width: 12%/);
+        const same = await run16(live({ zone: { state: 'upper_right_outer', attributes: attrs }, duration: '10' }));
+        assert.match(same.text, /progress-fill" style="width: 12%/);
+    });
+});
+
+describe('zone locale keys', () => {
+    test('every locale has the same keys as en', async () => {
+        const fs = await import('node:fs');
+        const dir = new URL('../src/locales/', import.meta.url);
+        const keys = (n) => Object.keys(JSON.parse(fs.readFileSync(new URL(n, dir), 'utf8'))).sort();
+        const en = keys('en.json');
+        for (const n of fs.readdirSync(dir).filter((f) => f.endsWith('.json'))) {
+            assert.deepEqual(keys(n), en, n);
+        }
+        for (const k of ['zone_out_of_mouth', 'zone_both_jaws', 'zone_both_jaws_surface',
+            'zone_side_right', 'zone_side_left', 'zone_side_front']) assert.ok(en.includes(k), k);
     });
 });
