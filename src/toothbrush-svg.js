@@ -179,6 +179,19 @@ const bandShapes = (arch, front) => (front
         ['inner', ellipsePath(arch, SPLIT.inner)],
     ]);
 
+// A marked front band is stroked by its own path, but that path is clipped to
+// the teeth, so only the ellipse line between the two strips survives. For a
+// marked front band the teeth are stroked again, clipped to the band's region,
+// which closes the outline around the band's visible area.
+const FRONT_BANDS = GROUPS_16.filter((g) => g.front).flatMap((g) => bandShapes(g.arch, true)
+    .map(([surface, d]) => ({ g, surface, d, key: `${g.key}_${surface}`, clip: `tb-bclip-${g.id}-${surface}` })));
+
+const frontBandClips = () => FRONT_BANDS.map((b) => svg`<clipPath id="${b.clip}"><path clip-rule="evenodd" d="${b.d}"/></clipPath>`);
+
+const frontOutlines = (bandClasses) => FRONT_BANDS
+    .filter((b) => bandClasses?.[b.key]?.['zone-mark'])
+    .map((b) => svg`<g class="zone-band-outline-group" clip-path="url(#${b.clip})">${zoneTeeth(b.g.key, 'zone-band-outline')}</g>`);
+
 // `bandClasses` and `bandStyles` are { zoneKey: classMap object / inline style }
 // for the 16 zone keys. The
 // clip-path ids are fixed: the card renders in its own shadow root.
@@ -186,6 +199,7 @@ const ToothSVG16 = (bandClasses, bandStyles) => html`
 <svg class="tooth-svg" viewBox="0 0 392 395" xmlns="http://www.w3.org/2000/svg">
   <defs>
     ${GROUPS_16.map((g) => svg`<clipPath id="tb-zclip-${g.id}">${zoneTeeth(g.key)}</clipPath>`)}
+    ${frontBandClips()}
   </defs>
   <g transform="translate(0,395) scale(0.1,-0.1)" fill="none" stroke="var(--divider-color, #d1d5db)" stroke-width="4">
     ${GROUPS_16.map((g) => svg`<g class="zone-guide" clip-path="url(#tb-zclip-${g.id})">
@@ -195,6 +209,7 @@ const ToothSVG16 = (bandClasses, bandStyles) => html`
       })}
     </g>`)}
     ${GROUPS_16.map((g) => zoneTeeth(g.key))}
+    ${frontOutlines(bandClasses)}
     ${OUTLINES}
   </g>
 </svg>

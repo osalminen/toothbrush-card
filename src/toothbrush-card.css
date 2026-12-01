@@ -460,6 +460,12 @@ ha-card {
     stroke: var(--error-color, #ef4444);
     stroke-width: 20;
 }
+/* Closes the outline of a marked front band: its teeth, clipped to the band. */
+.zone-band-outline {
+    fill: none;
+    stroke: var(--error-color, #ef4444);
+    stroke-width: 20;
+}
 /* No color-mix(): plain tooth fill, the live and pressure rules still apply. */
 @supports not (fill: color-mix(in srgb, red, blue)) {
     .zone-guide .zone,
