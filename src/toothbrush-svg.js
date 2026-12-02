@@ -179,18 +179,23 @@ const bandShapes = (arch, front) => (front
         ['inner', ellipsePath(arch, SPLIT.inner)],
     ]);
 
-// A marked front band is stroked by its own path, but that path is clipped to
-// the teeth, so only the ellipse line between the two strips survives. For a
-// marked front band the teeth are stroked again, clipped to the band's region,
-// which closes the outline around the band's visible area.
-const FRONT_BANDS = GROUPS_16.filter((g) => g.front).flatMap((g) => bandShapes(g.arch, true)
+// A marked band is stroked by its own path, but that path sits inside the
+// group's tooth clip and is later painted over by sibling bands and the plain
+// teeth, so the outline would be open at the tooth edges and uneven on the split
+// lines. For a marked band an overlay is drawn on top of the bands and teeth: the teeth,
+// clipped to the band's region, plus the band path itself (the split lines),
+// clipped to the group's teeth.
+const BANDS_16 = GROUPS_16.flatMap((g) => bandShapes(g.arch, g.front)
     .map(([surface, d]) => ({ g, surface, d, key: `${g.key}_${surface}`, clip: `tb-bclip-${g.id}-${surface}` })));
 
-const frontBandClips = () => FRONT_BANDS.map((b) => svg`<clipPath id="${b.clip}"><path clip-rule="evenodd" d="${b.d}"/></clipPath>`);
+const bandClips = () => BANDS_16.map((b) => svg`<clipPath id="${b.clip}"><path clip-rule="evenodd" d="${b.d}"/></clipPath>`);
 
-const frontOutlines = (bandClasses) => FRONT_BANDS
+// Two teeth in the shared data are left open, which would leave a gap in a stroke.
+const closedTeeth = (key) => svg`${ZONE_PATHS[key].map((d) => svg`<path class="zone-band-outline" d="${/z\s*$/i.test(d) ? d : `${d} z`}"/>`)}`;
+
+const bandOutlines = (bandClasses) => BANDS_16
     .filter((b) => bandClasses?.[b.key]?.['zone-mark'])
-    .map((b) => svg`<g class="zone-band-outline-group" clip-path="url(#${b.clip})">${zoneTeeth(b.g.key, 'zone-band-outline')}</g>`);
+    .map((b) => svg`<g class="zone-band-outline-group"><g clip-path="url(#${b.clip})">${closedTeeth(b.g.key)}</g><g clip-path="url(#tb-zclip-${b.g.id})"><path class="zone-band-outline" d="${b.d}"/></g></g>`);
 
 // `bandClasses` and `bandStyles` are { zoneKey: classMap object / inline style }
 // for the 16 zone keys. The
@@ -199,7 +204,7 @@ const ToothSVG16 = (bandClasses, bandStyles) => html`
 <svg class="tooth-svg" viewBox="0 0 392 395" xmlns="http://www.w3.org/2000/svg">
   <defs>
     ${GROUPS_16.map((g) => svg`<clipPath id="tb-zclip-${g.id}">${zoneTeeth(g.key)}</clipPath>`)}
-    ${frontBandClips()}
+    ${bandClips()}
   </defs>
   <g transform="translate(0,395) scale(0.1,-0.1)" fill="none" stroke="var(--divider-color, #d1d5db)" stroke-width="4">
     ${GROUPS_16.map((g) => svg`<g class="zone-guide" clip-path="url(#tb-zclip-${g.id})">
@@ -209,7 +214,7 @@ const ToothSVG16 = (bandClasses, bandStyles) => html`
       })}
     </g>`)}
     ${GROUPS_16.map((g) => zoneTeeth(g.key))}
-    ${frontOutlines(bandClasses)}
+    ${bandOutlines(bandClasses)}
     ${OUTLINES}
   </g>
 </svg>

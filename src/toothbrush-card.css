@@ -460,7 +460,8 @@ ha-card {
     stroke: var(--error-color, #ef4444);
     stroke-width: 20;
 }
-/* Closes the outline of a marked front band: its teeth, clipped to the band. */
+/* Closes the outline of a marked band: its teeth clipped to the band, plus the
+   band path itself for the split lines. */
 .zone-band-outline {
     fill: none;
     stroke: var(--error-color, #ef4444);
